@@ -26,7 +26,7 @@
 | `callmux client attach <client> --url <url> --bridge [--yes]` | Write stdio bridge config for a shared listener |
 | `callmux client detach <client> [--yes]` | Remove callmux from client config |
 | `callmux client print <client> [--url <url>] [--bridge]` | Output ready-to-paste snippet |
-| `callmux instructions [--profile codex\|claude] [--mode meta-only]` | Print compact agent instructions |
+| `callmux instructions [--profile codex\|claude] [--mode meta-only] [--tool-prefix <prefix>]` | Print compact agent instructions |
 | `callmux daemon install [--start] [--enable] [--dry-run]` | Install a background shared-listener daemon |
 | `callmux daemon status\|logs\|start\|stop\|restart` | Inspect or control the daemon |
 | `callmux daemon enable\|disable` | Enable or disable launch at login/boot |
@@ -52,6 +52,7 @@ Single-server mode flags (used with `callmux -- <server-command>`):
 | `--allow-request-body-override` | Allow `x-callmux-max-body-bytes` per-request override |
 | `--allow-insecure-remote-listener` | Allow remote listener startup without auth (unsafe) |
 | `--strict-startup` | Fail startup if any downstream server fails |
+| `--tool-prefix <prefix>` | Meta-tool name prefix (default: `callmux`) |
 | `--listen <port>` | Run as shared HTTP/SSE server ([details](shared-server.md)) |
 | `--host <addr>` | Bind address for `--listen` (default: `127.0.0.1`) |
 | `--meta-only` | Hide proxied tools, expose only meta-tools ([details](meta-only-mode.md)) |

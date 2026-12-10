@@ -7,6 +7,7 @@ import type {
   ServerConfig,
 } from "./types.js";
 import { isOutputFormat, type OutputFormat } from "./output-format.js";
+import { metaToolName } from "./meta-tools.js";
 
 const DEFAULT_MAX_RESULT_BYTES = 64 * 1024;
 const DEFAULT_MAX_STRING_CHARS = 8192;
@@ -46,6 +47,7 @@ interface ResponseShieldOptions {
   // Owner (session/principal) to scope a stored result to, so only that owner
   // can retrieve it via callmux_get_result.
   owner?: string;
+  toolPrefix?: string;
 }
 
 export interface ResponseShieldTarget {
@@ -395,7 +397,13 @@ function summarizeDataShape(data: unknown): Record<string, unknown> {
  * Ready-to-call first-page arguments for a stored ref, directly and through
  * callmux_call for clients that defer callmux_get_result.
  */
-export function retrievalCall(ref: string, path?: string): Record<string, unknown> {
+export function retrievalCall(
+  ref: string,
+  path?: string,
+  toolPrefix?: string
+): Record<string, unknown> {
+  const getResultTool = metaToolName("get_result", toolPrefix);
+  const callTool = metaToolName("call", toolPrefix);
   const firstPage = {
     ref,
     ...(path ? { path } : {}),
@@ -403,22 +411,26 @@ export function retrievalCall(ref: string, path?: string): Record<string, unknow
     limit: DEFAULT_RESULT_PAGE_LIMIT,
   };
   return {
-    tool: "callmux_get_result",
+    tool: getResultTool,
     arguments: firstPage,
     viaCallmuxCall: {
-      tool: "callmux_call",
-      arguments: { tool: "callmux_get_result", arguments: firstPage },
+      tool: callTool,
+      arguments: { tool: getResultTool, arguments: firstPage },
     },
   };
 }
 
-function retrievalHint(ref: string, shape: Record<string, unknown>): Record<string, unknown> {
+function retrievalHint(
+  ref: string,
+  shape: Record<string, unknown>,
+  toolPrefix?: string
+): Record<string, unknown> {
   const suggestedPath =
     typeof shape.suggestedPath === "string" && shape.suggestedPath.length > 0
       ? shape.suggestedPath
       : undefined;
   return {
-    ...retrievalCall(ref, suggestedPath),
+    ...retrievalCall(ref, suggestedPath, toolPrefix),
     supports: {
       path: "dot path inside the stored result, for example items or preview.items",
       offset: "array item offset, or character offset for string results",
@@ -774,6 +786,9 @@ export function shieldToolResult(
     }, { outputFormat: options.outputFormat });
   }
 
+  const getResultTool = metaToolName("get_result", options.toolPrefix);
+  const callTool = metaToolName("call", options.toolPrefix);
+
   return jsonResult({
     _callmux: {
       truncated: true,
@@ -783,10 +798,10 @@ export function shieldToolResult(
       originalBytes,
       previewBytes: byteLength(preview),
       shape,
-      retrieval: retrievalHint(entry.ref, shape),
+      retrieval: retrievalHint(entry.ref, shape, options.toolPrefix),
       message:
-        `Response was truncated. Use callmux_get_result with ref "${entry.ref}" to page through the full result. ` +
-        `Use the _callmux.retrieval.arguments object for the first page; if that tool is deferred, call callmux_call with _callmux.retrieval.viaCallmuxCall.arguments.`,
+        `Response was truncated. Use ${getResultTool} with ref "${entry.ref}" to page through the full result. ` +
+        `Use the _callmux.retrieval.arguments object for the first page; if that tool is deferred, call ${callTool} with _callmux.retrieval.viaCallmuxCall.arguments.`,
     },
     preview,
   }, { outputFormat: options.outputFormat });

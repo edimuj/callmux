@@ -346,6 +346,8 @@ export interface CallmuxConfig {
   metaOnly?: boolean;
   /** Expose callmux meta-tools in tools/list (default: true) */
   exposeMetaTools?: boolean;
+  /** Prefix for exposed meta-tool names (default: "callmux") */
+  toolPrefix?: string;
   /** Default max chars for tool descriptions in callmux_status (0 or omit = no limit) */
   descriptionMaxLength?: number;
   /** Model-facing text output format for callmux-owned structured results */

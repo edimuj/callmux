@@ -65,7 +65,8 @@ callmux also accepts MCP-compatible format (`{ "mcpServers": { ... } }`) so you 
 | `maxCacheEntryBytes` | integer | `8388608` | Max serialized bytes retained for one cached result |
 | `maxCacheBytes` | integer | `134217728` | Max serialized bytes retained across all cached results |
 | `metaOnly` | boolean | `false` | Hide proxied tools, expose only meta-tools ([details](meta-only-mode.md)) |
-| `exposeMetaTools` | boolean | `true` | Expose `callmux_*` meta-tools in `tools/list`; set `false` to list only proxied downstream tools |
+| `exposeMetaTools` | boolean | `true` | Expose meta-tools in `tools/list`; set `false` to list only proxied downstream tools |
+| `toolPrefix` | string | `"callmux"` | Prefix for exposed meta-tool names (e.g. `"acme"` exposes `acme_call`, `acme_search_tools`, etc.) |
 | `descriptionMaxLength` | integer | - | Default max chars for tool descriptions in `callmux_status` |
 | `outputFormat` | `"json"`, `"toon"`, or `"auto"` | `"json"` | Model-facing text format for callmux-owned structured results |
 | `responseShield` | object | enabled | Response truncation, stored-result refs, and per-tool shielding rules |
@@ -584,7 +585,29 @@ Single server: tools keep original names (`create_issue`, `search`)
 
 Multiple servers: tools are automatically namespaced (`github__create_issue`, `linear__list_issues`)
 
-Meta-tools: always prefixed `callmux_` to avoid collisions
+Meta-tools: prefixed `callmux_` by default, or `<toolPrefix>_` when `toolPrefix` is set.
+
+### Customizing the meta-tool prefix (`toolPrefix`)
+
+Set top-level `"toolPrefix"` (or pass `--tool-prefix <prefix>` on the CLI) when an embedding product wants to expose callmux's 11 meta-tools under its own namespace:
+
+```json
+{
+  "toolPrefix": "acme",
+  "servers": {
+    "github": { "command": "gh-mcp" }
+  }
+}
+```
+
+With `"toolPrefix": "acme"`, callmux exposes `acme_parallel`, `acme_batch`, `acme_pipeline`, `acme_search_tools`, `acme_get_result`, `acme_call`, `acme_dry_run`, `acme_recipe_run`, `acme_recipe_dry_run`, `acme_cache_clear`, and `acme_status` (and no `callmux_*` names). Every place that emits meta-tool names follows `toolPrefix`: `tools/list`, tool descriptions, `status` output (`toolPrefix` and `recommendations`), structured `tool_not_found` hints, truncated-response `_callmux.retrieval` / `_callmux.retrieval.viaCallmuxCall` hints and messages, and `callmux instructions --tool-prefix <prefix>`.
+
+**Validation and collision safety:**
+- `toolPrefix` must be 1-48 characters, start with an ASCII letter or digit, contain only ASCII letters, digits, underscores, and hyphens (`[A-Za-z0-9_-]`), and must not end with `_` or contain `__` (so prefixed meta-tools stay within the 64-character MCP tool-name limit and never look like `server__tool` names).
+- On startup (and hot reload), callmux checks all exposed downstream tool names against the 11 prefixed meta-tool names and fails with a clear error if any downstream tool collides. Downstream tools that merely share the prefix (for example `acme_send_message` with `"toolPrefix": "acme"`) do not collide and continue to be routed normally.
+
+**Protocol envelope stability (`_callmux`):**
+- The `_callmux` response envelope key on shielded/truncated responses and the `_callmux.retrieval.viaCallmuxCall` property name stay fixed as stable protocol fields regardless of `toolPrefix`, so SDK wrappers and parsers can always inspect `_callmux.ref` and `_callmux.retrieval` consistently. Only the tool names *inside* `_callmux.retrieval` (`tool`, `viaCallmuxCall.tool`, `viaCallmuxCall.arguments.tool`) and `_callmux.message` follow `toolPrefix`.
 
 The `server` field in meta-tool calls lets you target specific servers:
 

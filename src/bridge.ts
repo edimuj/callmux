@@ -12,6 +12,11 @@ import { errorResult } from "./results.js";
 import { fetchWithoutUndiciTimeout } from "./http-fetch.js";
 import { sameToolList } from "./tool-list.js";
 import { listAllTools } from "./tool-discovery.js";
+import {
+  inferToolPrefixFromToolList,
+  normalizeToolPrefix,
+  parseMetaToolOperation,
+} from "./meta-tools.js";
 
 const BRIDGE_CWD_HEADER = "x-callmux-cwd";
 const BRIDGE_CLIENT_HEADER = "x-callmux-client";
@@ -26,6 +31,7 @@ interface BridgeOptions {
   cwd: string;
   headers?: Record<string, string>;
   callTimeoutMs?: number;
+  toolPrefix?: string;
 }
 
 type ExecutionState = "not_started" | "unknown";
@@ -71,10 +77,14 @@ export class CallmuxBridge {
   private cachedTools: Tool[] = [];
   private cachedToolPages = new Map<string | undefined, ListToolsResult>();
   private hasReturnedTools = false;
+  private inferredToolPrefix: string | undefined;
   private lastConnectError: string | undefined;
   private closed = false;
 
   constructor(private options: BridgeOptions) {
+    if (options.toolPrefix !== undefined) {
+      normalizeToolPrefix(options.toolPrefix);
+    }
     this.server = new Server(
       { name: "callmux-bridge", version: "0.1.0" },
       { capabilities: { tools: { listChanged: true } } }
@@ -96,6 +106,7 @@ export class CallmuxBridge {
         this.cachedToolPages.set(cursor, result);
         if (previous === undefined || changed) {
           for (const tool of result.tools) this.cachedTools.push(tool);
+          this.inferredToolPrefix = inferToolPrefixFromToolList(this.cachedTools);
         }
         this.hasReturnedTools = true;
         if (changed) {
@@ -121,7 +132,8 @@ export class CallmuxBridge {
             ...deriveBridgeCallOptions(
               request.params.name,
               request.params.arguments,
-              this.options.callTimeoutMs
+              this.options.callTimeoutMs,
+              this.options.toolPrefix ?? this.inferredToolPrefix
             ),
             signal: extra.signal,
           }
@@ -267,6 +279,7 @@ export class CallmuxBridge {
       const changed = !sameToolList(result.tools, this.cachedTools);
       this.cachedTools = result.tools;
       this.cachedToolPages = result.pages;
+      this.inferredToolPrefix = inferToolPrefixFromToolList(this.cachedTools);
       if (changed) {
         await this.server.sendToolListChanged().catch(() => undefined);
       }
@@ -343,10 +356,11 @@ export class CallmuxBridge {
 export function deriveBridgeCallOptions(
   toolName: string,
   args: unknown,
-  configuredTimeoutMs?: number
+  configuredTimeoutMs?: number,
+  toolPrefix?: string
 ): { timeout: number } | undefined {
   const configured = positiveTimeoutMs(configuredTimeoutMs);
-  const metaTimeout = derivedMetaToolRequestTimeoutMs(toolName, args, configured);
+  const metaTimeout = derivedMetaToolRequestTimeoutMs(toolName, args, configured, toolPrefix);
   const timeout = maxDefined(configured, metaTimeout);
   return timeout === undefined ? undefined : { timeout };
 }
@@ -354,18 +368,20 @@ export function deriveBridgeCallOptions(
 function derivedMetaToolRequestTimeoutMs(
   toolName: string,
   args: unknown,
-  defaultChildTimeoutMs: number | undefined
+  defaultChildTimeoutMs: number | undefined,
+  toolPrefix?: string
 ): number | undefined {
   if (!isRecord(args)) return undefined;
 
-  if (toolName === "callmux_call") {
+  const metaOp = parseMetaToolOperation(toolName, toolPrefix);
+  if (metaOp === "call") {
     return addTimeoutOverhead(
       positiveTimeoutMs(args.timeoutMs) ??
         defaultChildTimeoutMs
     );
   }
 
-  if (toolName === "callmux_parallel" && Array.isArray(args.calls)) {
+  if (metaOp === "parallel" && Array.isArray(args.calls)) {
     const childTimeouts = args.calls
       .filter(isRecord)
       .map((call) =>
@@ -375,7 +391,7 @@ function derivedMetaToolRequestTimeoutMs(
     return addTimeoutOverhead(sumDefined(...childTimeouts));
   }
 
-  if (toolName === "callmux_batch" && Array.isArray(args.items)) {
+  if (metaOp === "batch" && Array.isArray(args.items)) {
     const batchTimeout = positiveTimeoutMs(args.timeoutMs) ?? defaultChildTimeoutMs;
     const totalChildTimeout = args.items
       .filter(isRecord)
@@ -390,7 +406,7 @@ function derivedMetaToolRequestTimeoutMs(
     return addTimeoutOverhead(totalChildTimeout);
   }
 
-  if (toolName === "callmux_pipeline" && Array.isArray(args.steps)) {
+  if (metaOp === "pipeline" && Array.isArray(args.steps)) {
     const totalChildTimeout = args.steps
       .filter(isRecord)
       .map((step) =>

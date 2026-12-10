@@ -8,7 +8,16 @@ import type { CallToolResult, Tool } from "@modelcontextprotocol/sdk/types.js";
 import type { Transport } from "@modelcontextprotocol/sdk/shared/transport.js";
 import { UpstreamManager } from "./upstream.js";
 import { CallCache } from "./cache.js";
-import { META_TOOLS } from "./meta-tools.js";
+import {
+  buildMetaTools,
+  DEFAULT_TOOL_PREFIX,
+  findMetaToolCollisions,
+  formatMetaToolCollisionError,
+  isMetaGetResultInvocation,
+  metaToolName,
+  normalizeToolPrefix,
+  parseMetaToolOperation,
+} from "./meta-tools.js";
 import type { BriefSink } from "./fan-out-brief.js";
 import {
   handleParallel,
@@ -53,6 +62,8 @@ export class CallmuxProxy {
   private cache: CallCache;
   private maxConcurrency: number;
   private connectTimeoutMs: number;
+  private toolPrefix: string;
+  private metaTools: Tool[];
   private allTools: Tool[] = [];
   private instanceIdentity: InstanceIdentity;
   private responseStore: ResponseStore;
@@ -68,6 +79,9 @@ export class CallmuxProxy {
       serverFingerprint,
       metaOnly: config.metaOnly ?? false,
       exposeMetaTools: config.exposeMetaTools ?? true,
+      ...(config.toolPrefix && config.toolPrefix !== DEFAULT_TOOL_PREFIX
+        ? { toolPrefix: config.toolPrefix }
+        : {}),
       strictStartup: config.strictStartup ?? false,
       cwd: process.cwd(),
     };
@@ -97,6 +111,8 @@ export class CallmuxProxy {
   }
 
   constructor(private config: CallmuxConfig) {
+    this.toolPrefix = normalizeToolPrefix(config.toolPrefix);
+    this.metaTools = buildMetaTools(this.toolPrefix);
     this.upstream = new UpstreamManager(config.callTimeoutMs ?? 180_000);
     this.cache = new CallCache(
       config.cacheTtlSeconds ?? 0,
@@ -154,7 +170,14 @@ export class CallmuxProxy {
       }
     );
 
-    const proxiedTools = this.upstream.getTools().map(({ qualifiedName, tool }) => ({
+    const upstreamTools = this.upstream.getTools();
+    const collisions = findMetaToolCollisions(upstreamTools, this.toolPrefix);
+    if (collisions.length > 0) {
+      await this.upstream.close().catch(() => undefined);
+      throw new Error(formatMetaToolCollisionError(collisions, this.toolPrefix));
+    }
+
+    const proxiedTools = upstreamTools.map(({ qualifiedName, tool }) => ({
       ...tool,
       name: qualifiedName,
     }));
@@ -164,9 +187,9 @@ export class CallmuxProxy {
 
     const exposeMetaTools = this.config.exposeMetaTools ?? true;
     if (this.config.metaOnly) {
-      this.allTools = exposeMetaTools ? [...META_TOOLS] : [];
+      this.allTools = exposeMetaTools ? [...this.metaTools] : [];
       process.stderr.write(
-        `[callmux] Meta-only mode: ${META_TOOLS.length} meta-tools (${totalTools} tools available via callmux_call/parallel/batch from ${serverCount} server(s))\n`
+        `[callmux] Meta-only mode: ${this.metaTools.length} meta-tools (${totalTools} tools available via ${metaToolName("call", this.toolPrefix)}/${metaToolName("parallel", this.toolPrefix)}/${metaToolName("batch", this.toolPrefix)} from ${serverCount} server(s))\n`
       );
     } else if (!exposeMetaTools) {
       this.allTools = [...proxiedTools];
@@ -174,9 +197,9 @@ export class CallmuxProxy {
         `[callmux] Proxying ${totalTools} tools from ${serverCount} server(s); meta-tools hidden\n`
       );
     } else {
-      this.allTools = [...proxiedTools, ...META_TOOLS];
+      this.allTools = [...proxiedTools, ...this.metaTools];
       process.stderr.write(
-        `[callmux] Proxying ${totalTools} tools from ${serverCount} server(s) + ${META_TOOLS.length} meta-tools\n`
+        `[callmux] Proxying ${totalTools} tools from ${serverCount} server(s) + ${this.metaTools.length} meta-tools\n`
       );
     }
   }
@@ -198,27 +221,37 @@ export class CallmuxProxy {
   getMaxConcurrency(): number { return this.maxConcurrency; }
   getTools(): Tool[] { return this.currentTools(); }
   getConfig(): CallmuxConfig { return this.config; }
+  getToolPrefix(): string { return this.toolPrefix; }
 
   private currentTools(): Tool[] {
     const exposeMetaTools = this.config.exposeMetaTools ?? true;
     const metaTools = exposeMetaTools
-      ? META_TOOLS.map((tool) =>
+      ? this.metaTools.map((tool) =>
           compressToolForExposure(tool, this.config.schemaCompression)
         )
       : [];
     if (this.config.metaOnly) return metaTools;
-    const proxiedTools = this.upstream.getTools().map(({ qualifiedName, server, tool }) => {
+    const proxiedTools: Tool[] = [];
+    for (const { qualifiedName, server, tool } of this.upstream.getTools()) {
+      if (parseMetaToolOperation(qualifiedName, this.toolPrefix) !== undefined) {
+        process.stderr.write(
+          `[callmux] Skipping downstream tool "${qualifiedName}" from server "${server}": collides with meta-tool under toolPrefix "${this.toolPrefix}"\n`
+        );
+        continue;
+      }
       const serverCfg = this.config.servers[server];
       const eager = serverCfg?.alwaysLoad;
       const base = eager?.includes(tool.name)
         ? { ...tool, name: qualifiedName, _meta: { ...tool._meta, "anthropic/alwaysLoad": true } }
         : { ...tool, name: qualifiedName };
-      return compressToolForExposure(
-        toolForResponseShield(base, this.config, { tool: tool.name, server }),
-        this.config.schemaCompression,
-        serverCfg?.schemaCompression
+      proxiedTools.push(
+        compressToolForExposure(
+          toolForResponseShield(base, this.config, { tool: tool.name, server }),
+          this.config.schemaCompression,
+          serverCfg?.schemaCompression
+        )
       );
-    });
+    }
     return [...proxiedTools, ...metaTools];
   }
 
@@ -234,7 +267,7 @@ export class CallmuxProxy {
         server,
         tool: { ...tool, name: qualifiedName },
       })),
-      ...META_TOOLS.map((tool) => ({ tool })),
+      ...this.metaTools.map((tool) => ({ tool })),
     ]);
   }
 
@@ -244,8 +277,8 @@ export class CallmuxProxy {
     context?: ToolCallContext
   ): Promise<CallToolResult> {
     // Meta-tools
-    switch (name) {
-      case "callmux_parallel":
+    switch (parseMetaToolOperation(name, this.toolPrefix)) {
+      case "parallel":
         return this.shieldFanOut(
           name,
           args,
@@ -260,7 +293,7 @@ export class CallmuxProxy {
           )
         );
 
-      case "callmux_batch":
+      case "batch":
         return this.shieldFanOut(
           name,
           args,
@@ -275,7 +308,7 @@ export class CallmuxProxy {
           )
         );
 
-      case "callmux_pipeline":
+      case "pipeline":
         return this.shieldResult(
           { tool: name },
           await handlePipeline(
@@ -288,8 +321,8 @@ export class CallmuxProxy {
           this.outputFormatFor(args)
         );
 
-      case "callmux_call":
-        if (isCallmuxGetResultCall(args)) {
+      case "call":
+        if (isMetaGetResultInvocation(args, this.toolPrefix)) {
           return this.finalizeOutputFormat(handleGetResult(
             this.responseStore,
             args.arguments,
@@ -303,12 +336,13 @@ export class CallmuxProxy {
             this.cache,
             args,
             context,
-            this.config.outputFormat
+            this.config.outputFormat,
+            this.toolPrefix
           ),
           this.outputFormatFor(args)
         );
 
-      case "callmux_search_tools":
+      case "search_tools":
         return this.finalizeOutputFormat(handleSearchTools(
           this.upstream,
           this.config.descriptionMaxLength,
@@ -316,20 +350,20 @@ export class CallmuxProxy {
           this.config.outputFormat
         ), this.outputFormatFor(args));
 
-      case "callmux_get_result":
+      case "get_result":
         return this.finalizeOutputFormat(handleGetResult(
           this.responseStore,
           args,
           this.config.outputFormat
         ), this.outputFormatFor(args));
 
-      case "callmux_cache_clear":
+      case "cache_clear":
         return this.finalizeOutputFormat(handleCacheClear(
           this.cache,
           args
         ), this.outputFormatFor(args));
 
-      case "callmux_dry_run":
+      case "dry_run":
         return this.finalizeOutputFormat(await handleDryRun(
           this.upstream,
           this.cache,
@@ -338,7 +372,7 @@ export class CallmuxProxy {
           this.config.outputFormat
         ), this.outputFormatFor(args));
 
-      case "callmux_recipe_run":
+      case "recipe_run":
         return this.shieldResult(
           { tool: name },
           await handleRecipeRun(
@@ -348,12 +382,13 @@ export class CallmuxProxy {
             args,
             this.maxConcurrency,
             context,
-            this.config.outputFormat
+            this.config.outputFormat,
+            this.toolPrefix
           ),
           this.outputFormatFor(args)
         );
 
-      case "callmux_recipe_dry_run":
+      case "recipe_dry_run":
         return this.finalizeOutputFormat(await handleRecipeDryRun(
           this.upstream,
           this.cache,
@@ -363,7 +398,7 @@ export class CallmuxProxy {
           this.config.outputFormat
         ), this.outputFormatFor(args));
 
-      case "callmux_status":
+      case "status":
         return this.finalizeOutputFormat(handleStatus(
           this.upstream,
           this.cache,
@@ -376,7 +411,8 @@ export class CallmuxProxy {
           this.config.recipes,
           this.responseStore,
           this.config.outputFormat,
-          this.schemaCompressionDiagnostics()
+          this.schemaCompressionDiagnostics(),
+          this.toolPrefix
         ), this.outputFormatFor(args));
     }
 
@@ -439,7 +475,7 @@ export class CallmuxProxy {
     tool: string,
     args?: Record<string, unknown>
   ): ResponseShieldTarget {
-    if (tool === "callmux_call" && args && typeof args.tool === "string") {
+    if (parseMetaToolOperation(tool, this.toolPrefix) === "call" && args && typeof args.tool === "string") {
       const server = typeof args.server === "string" ? args.server : undefined;
       const resolved = this.upstream.resolveServer(args.tool, server);
       if (resolved && !("error" in resolved)) {
@@ -475,6 +511,7 @@ export class CallmuxProxy {
     return {
       retain: (stored, result) => this.responseStore.store(stored, result)?.ref,
       limits: resolveResponseShieldLimits(this.config, { tool }),
+      toolPrefix: this.toolPrefix,
     };
   }
 
@@ -502,6 +539,7 @@ export class CallmuxProxy {
       {
         ...resolveResponseShieldOptions(this.config, target),
         outputFormat: effectiveOutputFormat,
+        toolPrefix: this.toolPrefix,
       }
     ), effectiveOutputFormat);
   }
@@ -528,12 +566,4 @@ export class CallmuxProxy {
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return value !== null && typeof value === "object" && !Array.isArray(value);
-}
-
-function isCallmuxGetResultCall(args: unknown): args is { arguments?: unknown } {
-  return (
-    isRecord(args) &&
-    args.tool === "callmux_get_result" &&
-    (args.server === undefined || args.server === "callmux")
-  );
 }

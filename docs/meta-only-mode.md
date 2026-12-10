@@ -41,6 +41,23 @@ callmux --meta-only
 callmux setup   # offers meta-only as an option
 ```
 
+### Customizing the Meta-Tool Prefix
+
+Embedding products can expose the 11 meta-tools under their own namespace instead of `callmux_` by setting `toolPrefix` in config (or passing `--tool-prefix <prefix>` on the CLI):
+
+```json
+{
+  "metaOnly": true,
+  "toolPrefix": "acme"
+}
+```
+
+With `"toolPrefix": "acme"`, `tools/list` exposes `acme_search_tools`, `acme_call`, `acme_parallel`, `acme_batch`, `acme_pipeline`, `acme_get_result`, `acme_dry_run`, `acme_recipe_run`, `acme_recipe_dry_run`, `acme_cache_clear`, and `acme_status` — with no `callmux_*` tool names. All tool descriptions, status recommendations, `tool_not_found` hints, and truncated-response retrieval hints (`_callmux.retrieval` and `_callmux.retrieval.viaCallmuxCall`) emit the configured names (`acme_get_result`, `acme_call`, etc.).
+
+The `_callmux` response envelope key (and the `viaCallmuxCall` field name inside `_callmux.retrieval`) intentionally stay stable as protocol field names across all `toolPrefix` values so parsers and client wrappers do not break when the prefix changes.
+
+Startup validates `toolPrefix` against the MCP tool-name charset and fails with a clear error if any proxied downstream tool exposes a name that collides with one of the prefixed meta-tools.
+
 ---
 
 ## How the Agent Works
@@ -153,5 +170,5 @@ Per-server `tools: [...]` whitelists still apply. They filter what `callmux_call
 
 ## See Also
 
-- [Config Reference](config-reference.md) - `metaOnly`, `descriptionMaxLength` fields
+- [Config Reference](config-reference.md) - `metaOnly`, `toolPrefix`, `descriptionMaxLength` fields
 - [Recipes](recipes.md) - recipes work in meta-only mode without changes

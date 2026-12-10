@@ -11,7 +11,16 @@ export type {
 export { UpstreamManager } from "./upstream.js";
 export { CallCache } from "./cache.js";
 export { loadConfig, configFromArgs, findDefaultConfig, CONFIG_SCHEMA_URL } from "./config.js";
-export { META_TOOLS } from "./meta-tools.js";
+export {
+  META_TOOLS,
+  DEFAULT_TOOL_PREFIX,
+  META_TOOL_OPERATIONS,
+  buildMetaTools,
+  metaToolName,
+  parseMetaToolOperation,
+  validateToolPrefix,
+} from "./meta-tools.js";
+export type { MetaToolOperation } from "./meta-tools.js";
 export { ManagementClient } from "./management-client.js";
 export type {
   ManagementClientOptions,

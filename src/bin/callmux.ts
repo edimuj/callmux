@@ -69,6 +69,7 @@ import {
   type ResolvedClientToken,
 } from "../cli-auth.js";
 import { formatToolText, isOutputFormat, type OutputFormat } from "../output-format.js";
+import { metaToolName, parseMetaToolOperation, validateToolPrefix } from "../meta-tools.js";
 import { runSetup } from "../setup.js";
 import {
   renderAgentInstructions,
@@ -150,6 +151,7 @@ Options:
   --allow-request-body-override Allow per-request x-callmux-max-body-bytes override header
   --allow-insecure-remote-listener Allow remote --listen without auth (unsafe)
   --strict-startup      Fail startup if any downstream server fails (default: degraded)
+  --tool-prefix <name>  Meta-tool name prefix (default: callmux -> callmux_call, ...)
   --listen <port>       Run as shared HTTP/SSE server (multiple clients connect via URL)
   --host <addr>         Bind address for --listen (default: 127.0.0.1)
                          Config files are watched and hot-reloaded in listener mode
@@ -160,12 +162,14 @@ Instructions Options:
   --profile <name>      Instruction profile: generic, codex, or claude (default: generic)
   --format markdown     Output format (only markdown is currently supported)
   --mode <mode>         Runtime mode guidance: standard or meta-only (default: standard)
+  --tool-prefix <name>  Meta-tool name prefix to emit (default: callmux)
 
 Bridge Options:
   --url <listener-url>  Shared Streamable HTTP MCP endpoint (for example http://localhost:4860/mcp)
   --cwd <path>          Project cwd to send as x-callmux-cwd (default: process cwd)
   --header Name:Value   Extra HTTP header for the shared listener (repeatable)
   --call-timeout <ms>   Timeout for forwarded tool calls (default: SDK default)
+  --tool-prefix <name>  Listener meta-tool prefix for timeout derivation (auto-detected after tools/list)
   --token <t>           Client->callmux bearer token (loopback needs none)
   --token-file <path>   Read the bearer token from a file (keeps it out of ps/history)
 
@@ -176,6 +180,7 @@ Call Options:
   --file <path>         Read the JSON args payload from a file instead of the command line
   --call-timeout <ms>   Timeout for the forwarded tool call
   --output-format <fmt> Render the result as json, toon, or auto (default: json)
+  --tool-prefix <name>  Listener meta-tool prefix (default: callmux)
   --token <t>           Client->callmux bearer token. Precedence: CALLMUX_TOKEN
                          env > --token > --token-file > managed store. Loopback
                          daemons need no token.
@@ -894,6 +899,7 @@ async function handleDoctorCommand(
   let json = false;
   let listenerUrl: string | undefined;
   let cwd: string | undefined;
+  let toolPrefix: string | undefined;
   const headers: Record<string, string> = {};
 
   for (let i = 0; i < args.length; i++) {
@@ -904,6 +910,8 @@ async function handleDoctorCommand(
       listenerUrl = args[++i];
     } else if (arg === "--cwd" && i + 1 < args.length) {
       cwd = args[++i];
+    } else if (arg === "--tool-prefix" && i + 1 < args.length) {
+      toolPrefix = validateToolPrefix(args[++i], "--tool-prefix");
     } else if (arg === "--header" && i + 1 < args.length) {
       const raw = args[++i];
       const separator = raw.indexOf(":");
@@ -920,6 +928,7 @@ async function handleDoctorCommand(
     const report = await runListenerDoctor({
       url: listenerUrl,
       ...(cwd ? { cwd } : {}),
+      ...(toolPrefix ? { toolPrefix } : {}),
       ...(Object.keys(headers).length > 0 ? { headers } : {}),
     });
     if (json) {
@@ -965,6 +974,7 @@ async function handleBridgeCommand(args: string[]): Promise<void> {
   let url: string | undefined;
   let cwd = process.cwd();
   let callTimeoutMs: number | undefined;
+  let toolPrefix: string | undefined;
   let token: string | undefined;
   let tokenFile: string | undefined;
   const headers: Record<string, string> = {};
@@ -987,6 +997,8 @@ async function handleBridgeCommand(args: string[]): Promise<void> {
       if (!Number.isInteger(callTimeoutMs) || callTimeoutMs < 0) {
         throw new Error("--call-timeout must be a non-negative integer");
       }
+    } else if (arg === "--tool-prefix" && i + 1 < args.length) {
+      toolPrefix = validateToolPrefix(args[++i], "--tool-prefix");
     } else if (arg === "--token" && i + 1 < args.length) {
       token = args[++i];
     } else if (arg === "--token-file" && i + 1 < args.length) {
@@ -997,7 +1009,7 @@ async function handleBridgeCommand(args: string[]): Promise<void> {
   }
 
   if (!url) {
-    throw new Error("Usage: callmux bridge --url <listener-url> [--cwd <path>] [--header Name:Value] [--token <t>] [--token-file <path>]");
+    throw new Error("Usage: callmux bridge --url <listener-url> [--cwd <path>] [--header Name:Value] [--tool-prefix <prefix>] [--token <t>] [--token-file <path>]");
   }
 
   const resolvedToken = await resolveClientToken({
@@ -1011,6 +1023,7 @@ async function handleBridgeCommand(args: string[]): Promise<void> {
     cwd,
     ...(Object.keys(bridgeHeaders).length > 0 ? { headers: bridgeHeaders } : {}),
     ...(callTimeoutMs !== undefined ? { callTimeoutMs } : {}),
+    ...(toolPrefix !== undefined ? { toolPrefix } : {}),
   });
   const transport = new StdioServerTransport();
 
@@ -1033,6 +1046,7 @@ interface ListenerCallOptions {
   callTimeoutMs?: number;
   filePath?: string;
   outputFormat?: OutputFormat;
+  toolPrefix?: string;
   headers: Record<string, string>;
   token?: string;
   tokenFile?: string;
@@ -1050,13 +1064,14 @@ const LISTENER_CALL_VALUE_FLAGS = new Set([
   "--token",
   "--token-file",
   "--output-format",
+  "--tool-prefix",
 ]);
 
 /**
  * Parses the flags shared by `call`, `parallel`, `batch`, and `pipeline`
  * (--url, --cwd, --header, --call-timeout, --file, --output-format,
- * --token, --token-file), leaving positional (non-flag) arguments for the
- * caller to interpret.
+ * --tool-prefix, --token, --token-file), leaving positional (non-flag)
+ * arguments for the caller to interpret.
  */
 function parseListenerCallOptions(args: string[], commandLabel: string): ListenerCallOptions {
   let url: string | undefined;
@@ -1064,6 +1079,7 @@ function parseListenerCallOptions(args: string[], commandLabel: string): Listene
   let callTimeoutMs: number | undefined;
   let filePath: string | undefined;
   let outputFormat: OutputFormat | undefined;
+  let toolPrefix: string | undefined;
   let token: string | undefined;
   let tokenFile: string | undefined;
   let verbose = false;
@@ -1102,6 +1118,8 @@ function parseListenerCallOptions(args: string[], commandLabel: string): Listene
         throw new Error("--output-format must be one of: json, toon, auto");
       }
       outputFormat = value;
+    } else if (arg === "--tool-prefix" && i + 1 < args.length) {
+      toolPrefix = validateToolPrefix(args[++i], "--tool-prefix");
     } else if (arg.startsWith("--")) {
       if (LISTENER_CALL_VALUE_FLAGS.has(arg)) {
         throw new Error(`missing value for ${arg}`);
@@ -1112,7 +1130,7 @@ function parseListenerCallOptions(args: string[], commandLabel: string): Listene
     }
   }
 
-  return { url, cwd, callTimeoutMs, filePath, outputFormat, headers, token, tokenFile, verbose, positionals };
+  return { url, cwd, callTimeoutMs, filePath, outputFormat, toolPrefix, headers, token, tokenFile, verbose, positionals };
 }
 
 async function readJsonObjectPayload(source: string, label: string): Promise<Record<string, unknown>> {
@@ -1162,7 +1180,7 @@ function logVerboseListenerRequest(
 async function runListenerToolCall(
   toolName: string,
   toolArgs: Record<string, unknown>,
-  options: Pick<ListenerCallOptions, "url" | "cwd" | "callTimeoutMs" | "outputFormat" | "headers" | "token" | "tokenFile" | "verbose">
+  options: Pick<ListenerCallOptions, "url" | "cwd" | "callTimeoutMs" | "outputFormat" | "toolPrefix" | "headers" | "token" | "tokenFile" | "verbose">
 ): Promise<void> {
   const listenerUrl = options.url ?? `http://127.0.0.1:${DEFAULT_PORT}/mcp`;
 
@@ -1211,7 +1229,8 @@ async function runListenerToolCall(
   // parallel/batch/pipeline report per-call failures as DATA, not isError, so
   // without this a failed fan-out would exit 0 and any script gating on the
   // exit code would treat it as success.
-  if (META_FANOUT_TOOLS.has(toolName)) {
+  const fanoutOp = parseMetaToolOperation(toolName, options.toolPrefix);
+  if (fanoutOp !== undefined && META_FANOUT_OPERATIONS.has(fanoutOp)) {
     const code = metaFanoutExitCode(payload);
     if (code !== 0) {
       process.exitCode = code;
@@ -1219,8 +1238,8 @@ async function runListenerToolCall(
   }
 }
 
-/** Meta tools whose result encodes per-call failure as data (see metaFanoutExitCode). */
-const META_FANOUT_TOOLS = new Set(["callmux_parallel", "callmux_batch", "callmux_pipeline"]);
+/** Meta operations whose result encodes per-call failure as data (see metaFanoutExitCode). */
+const META_FANOUT_OPERATIONS = new Set(["parallel", "batch", "pipeline"]);
 
 /**
  * Maps a parallel/batch/pipeline result payload onto the documented CLI exit
@@ -1311,12 +1330,6 @@ async function handleCallCommand(args: string[]): Promise<void> {
 }
 
 type MetaSugarVerb = "parallel" | "batch" | "pipeline";
-
-const META_SUGAR_TOOL: Record<MetaSugarVerb, string> = {
-  parallel: "callmux_parallel",
-  batch: "callmux_batch",
-  pipeline: "callmux_pipeline",
-};
 
 function metaSugarUsage(verb: MetaSugarVerb): string {
   return (
@@ -1417,7 +1430,7 @@ async function handleMetaSugarCommand(verb: MetaSugarVerb, args: string[]): Prom
     return;
   }
 
-  await runListenerToolCall(META_SUGAR_TOOL[verb], toolArgs, options);
+  await runListenerToolCall(metaToolName(verb, options.toolPrefix), toolArgs, options);
 }
 
 const MAX_TOOLS_LIST_DESCRIPTION_LENGTH = 100;
@@ -1745,6 +1758,7 @@ function handleInstructionsCommand(args: string[]): void {
   let profile: AgentInstructionsProfile = "generic";
   let mode: AgentInstructionsMode = "standard";
   let format = "markdown";
+  let toolPrefix: string | undefined;
 
   for (let i = 0; i < args.length; i++) {
     const arg = args[i];
@@ -1765,12 +1779,20 @@ function handleInstructionsCommand(args: string[]): void {
       if (format !== "markdown") {
         throw new Error("--format currently supports only markdown");
       }
+    } else if (arg === "--tool-prefix" && i + 1 < args.length) {
+      toolPrefix = validateToolPrefix(args[++i], "--tool-prefix");
     } else {
       throw new Error(`Unknown instructions option "${arg}"`);
     }
   }
 
-  process.stdout.write(renderAgentInstructions({ profile, mode }));
+  process.stdout.write(
+    renderAgentInstructions({
+      profile,
+      mode,
+      ...(toolPrefix !== undefined ? { toolPrefix } : {}),
+    })
+  );
 }
 
 function parseDaemonAction(value: string | undefined): DaemonAction {
@@ -2022,23 +2044,35 @@ async function main(): Promise<void> {
     return;
   }
 
-  // Extract --listen and --host before config resolution
+  // Extract --listen, --host, and --tool-prefix before config resolution
   let listenPort: number | undefined;
   let listenHost = "127.0.0.1";
+  let cliToolPrefix: string | undefined;
   const filteredArgs: string[] = [];
+  const dashDash = args.indexOf("--");
+  const optionsLimit = dashDash === -1 ? args.length : dashDash;
   for (let i = 0; i < args.length; i++) {
-    if (args[i] === "--listen" && i + 1 < args.length) {
+    if (i < optionsLimit && args[i] === "--listen" && i + 1 < optionsLimit) {
       listenPort = Number(args[++i]);
       if (!Number.isInteger(listenPort) || listenPort < 1 || listenPort > 65535) {
         console.error("Error: --listen requires a valid port (1-65535)");
         process.exit(2);
       }
-    } else if (args[i] === "--host" && i + 1 < args.length) {
+    } else if (i < optionsLimit && args[i] === "--host" && i + 1 < optionsLimit) {
       listenHost = args[++i];
+    } else if (i < optionsLimit && args[i] === "--tool-prefix") {
+      if (i + 1 >= optionsLimit) {
+        console.error("Error: Missing value for --tool-prefix");
+        process.exit(2);
+      }
+      cliToolPrefix = validateToolPrefix(args[++i], "--tool-prefix");
     } else {
       filteredArgs.push(args[i]);
     }
   }
+
+  const applyCliOverrides = (loaded: CallmuxConfig): CallmuxConfig =>
+    cliToolPrefix !== undefined ? { ...loaded, toolPrefix: cliToolPrefix } : loaded;
 
   let config: CallmuxConfig;
   let baseConfig: CallmuxConfig;
@@ -2048,19 +2082,19 @@ async function main(): Promise<void> {
   if (extracted.configPath) {
     activeConfigPath = resolve(extracted.configPath);
     const runtimeState = await loadRuntimeConfigState(activeConfigPath);
-    baseConfig = runtimeState.baseConfig;
-    config = runtimeState.effectiveConfig;
+    baseConfig = applyCliOverrides(runtimeState.baseConfig);
+    config = applyCliOverrides(runtimeState.effectiveConfig);
     managementOverlay = runtimeState.managementOverlay;
   } else if (filteredArgs.includes("--")) {
-    config = configFromArgs(filteredArgs);
+    config = applyCliOverrides(configFromArgs(filteredArgs));
     baseConfig = config;
   } else {
     const defaultPath = await findDefaultConfig();
     if (defaultPath) {
       activeConfigPath = resolve(defaultPath);
       const runtimeState = await loadRuntimeConfigState(activeConfigPath);
-      baseConfig = runtimeState.baseConfig;
-      config = runtimeState.effectiveConfig;
+      baseConfig = applyCliOverrides(runtimeState.baseConfig);
+      config = applyCliOverrides(runtimeState.effectiveConfig);
       managementOverlay = runtimeState.managementOverlay;
     } else {
       console.error("Error: specify --config <path> or -- <command> [args...]");
@@ -2186,9 +2220,9 @@ async function main(): Promise<void> {
         const runtimeState = await loadRuntimeConfigState(activeConfigPath);
         applyStarted = true;
         await applyRuntimeConfig(
-          runtimeState.effectiveConfig,
+          applyCliOverrides(runtimeState.effectiveConfig),
           trigger,
-          runtimeState.baseConfig,
+          applyCliOverrides(runtimeState.baseConfig),
           runtimeState.managementOverlay
         );
       } catch (error) {

@@ -20,6 +20,7 @@ import {
   isOutputFormat,
   type OutputFormat,
 } from "./output-format.js";
+import { DEFAULT_TOOL_PREFIX, metaToolName } from "./meta-tools.js";
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return value !== null && typeof value === "object" && !Array.isArray(value);
@@ -1223,7 +1224,7 @@ export async function handleParallel(
   };
 
   return brief
-    ? briefFanOutResult("callmux_parallel", output, outputFormat, brief)
+    ? briefFanOutResult("parallel", output, outputFormat, brief)
     : successResult(output, outputFormat);
 }
 
@@ -1336,7 +1337,7 @@ export async function handleBatch(
   };
 
   return brief
-    ? briefFanOutResult("callmux_batch", output, outputFormat, brief)
+    ? briefFanOutResult("batch", output, outputFormat, brief)
     : successResult(output, outputFormat);
 }
 
@@ -1654,7 +1655,8 @@ export async function handleCall(
   cache: CallCache,
   args: unknown,
   context?: ToolCallContext,
-  defaultOutputFormat?: OutputFormat
+  defaultOutputFormat?: OutputFormat,
+  toolPrefix?: string
 ): Promise<CallToolResult> {
   if (!isRecord(args)) {
     return errorResult("invalid_arguments", '"tool" must be a non-empty string', {
@@ -1711,7 +1713,7 @@ export async function handleCall(
       available: available.slice(0, previewLimit),
       ...(available.length > previewLimit
         ? {
-            hint: `Showing ${previewLimit} of ${available.length} tools. Use callmux_search_tools to find the right one.`,
+            hint: `Showing ${previewLimit} of ${available.length} tools. Use ${metaToolName("search_tools", toolPrefix)} to find the right one.`,
           }
         : {}),
     });
@@ -1979,7 +1981,8 @@ export async function handleRecipeRun(
   args: unknown,
   maxConcurrency: number,
   context?: ToolCallContext,
-  defaultOutputFormat?: OutputFormat
+  defaultOutputFormat?: OutputFormat,
+  toolPrefix?: string
 ): Promise<CallToolResult> {
   const expanded = expandRecipeInvocation(recipes, args);
   if (isToolErrorResult(expanded)) return expanded;
@@ -1990,7 +1993,7 @@ export async function handleRecipeRun(
     case "call": {
       // `mode` only selects the dry-run shape; it is not a call argument.
       const { mode: _mode, ...callArgs } = expanded.args;
-      return handleCall(upstream, cache, callArgs, context, outputFormat);
+      return handleCall(upstream, cache, callArgs, context, outputFormat, toolPrefix);
     }
     case "parallel":
       return handleParallel(
@@ -2098,7 +2101,8 @@ export function handleStatus(
   recipes?: Record<string, RecipeConfig>,
   responseStore?: ResponseStore,
   defaultOutputFormat?: OutputFormat,
-  schemaCompression?: SchemaCompressionDiagnostics
+  schemaCompression?: SchemaCompressionDiagnostics,
+  toolPrefix?: string
 ): CallToolResult {
   const parsed = isRecord(args) ? args : {};
   const outputFormat = resolveOutputFormat(parsed, defaultOutputFormat);
@@ -2238,49 +2242,51 @@ export function handleStatus(
       ...(recipe.description ? { description: recipe.description } : {}),
     }));
 
+  const effectiveToolPrefix = toolPrefix ?? DEFAULT_TOOL_PREFIX;
+
   if (metaOnly) {
     recommendations.push({
       when: "Find the right downstream tool by task or keyword",
-      use: "callmux_search_tools",
+      use: metaToolName("search_tools", effectiveToolPrefix),
       note: "Search tool names, descriptions, servers, and input field hints; includeSchema:true returns types, required fields, and enums.",
     });
     recommendations.push({
       when: "Single downstream call in meta-only mode",
-      use: "callmux_call",
+      use: metaToolName("call", effectiveToolPrefix),
       note: "Call one proxied tool by name with optional server hint.",
     });
   }
   recommendations.push(
     {
       when: "A response includes _callmux.ref",
-      use: "callmux_get_result",
+      use: metaToolName("get_result", effectiveToolPrefix),
       note: "Page through the full stored result with optional search and field projection.",
     },
     {
       when: "Independent calls to different tools",
-      use: "callmux_parallel",
+      use: metaToolName("parallel", effectiveToolPrefix),
       note: "Run unrelated calls concurrently.",
     },
     {
       when: "Same tool repeated with different arguments",
-      use: "callmux_batch",
+      use: metaToolName("batch", effectiveToolPrefix),
       note: "Fan out one tool across many input items. Use detail:\"brief\" to keep only failures inline.",
     },
     {
       when: "Later call depends on earlier output",
-      use: "callmux_pipeline",
+      use: metaToolName("pipeline", effectiveToolPrefix),
       note: "Map prior results into next-step arguments.",
     },
     {
       when: "Validate routing/arguments before execution",
-      use: "callmux_dry_run",
+      use: metaToolName("dry_run", effectiveToolPrefix),
       note: "Resolve refs and detect ambiguity without running downstream tools.",
     }
   );
   if (recipeSummaries.length > 0) {
     recommendations.push({
       when: "Repeat a configured multi-call workflow",
-      use: "callmux_recipe_run",
+      use: metaToolName("recipe_run", effectiveToolPrefix),
       note: "Invoke named config recipes with runtime arguments.",
     });
   }
@@ -2295,6 +2301,7 @@ export function handleStatus(
   return jsonResult({
     status: failedServers.length > 0 || unhealthyServers.length > 0 ? "degraded" : "ok",
     mode: metaOnly ? "meta-only" : "standard",
+    ...(effectiveToolPrefix !== DEFAULT_TOOL_PREFIX ? { toolPrefix: effectiveToolPrefix } : {}),
     ...(instanceIdentity.namespace ? { namespace: instanceIdentity.namespace } : {}),
     instanceId: instanceIdentity.instanceId,
     wrappedServers,

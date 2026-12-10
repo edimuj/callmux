@@ -17,10 +17,12 @@ const readme = read("README.md");
 const configRef = read("docs/config-reference.md");
 const schema = JSON.parse(read("schema.json"));
 
-const metaToolNames = Array.from(
-  metaToolsSource.matchAll(/name:\s*"([^"]+)"/g),
-  (match) => match[1]
-).filter((name) => name.startsWith("callmux_"));
+const opsMatch = metaToolsSource.match(
+  /META_TOOL_OPERATIONS\s*=\s*\[([\s\S]*?)\]\s*as const/
+);
+const metaToolNames = opsMatch
+  ? Array.from(opsMatch[1].matchAll(/"([a-z0-9_]+)"/g), (match) => `callmux_${match[1]}`)
+  : [];
 
 if (metaToolNames.length === 0) {
   fail("no callmux meta-tools found in src/meta-tools.ts");

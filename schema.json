@@ -144,6 +144,14 @@
       "default": true,
       "description": "Expose callmux_* meta-tools in tools/list. Set false to expose only proxied downstream tools."
     },
+    "toolPrefix": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 48,
+      "pattern": "^[A-Za-z0-9][A-Za-z0-9-]*(?:_[A-Za-z0-9-]+)*$",
+      "default": "callmux",
+      "description": "Prefix for exposed meta-tool names (default: \"callmux\", producing callmux_call, callmux_search_tools, etc.)."
+    },
     "descriptionMaxLength": {
       "type": "integer",
       "minimum": 1,

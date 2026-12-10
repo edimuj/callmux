@@ -9,6 +9,7 @@ import {
   isPlaintextBearerTokenConfig,
   parseScryptTokenHash,
 } from "./auth.js";
+import { metaToolName } from "./meta-tools.js";
 
 type DoctorReportFormat = ConfigFormat | "missing" | "invalid";
 
@@ -60,6 +61,7 @@ interface ListenerDoctorOptions {
   url: string;
   cwd?: string;
   headers?: Record<string, string>;
+  toolPrefix?: string;
 }
 
 interface ServerInspectionReport {
@@ -399,6 +401,7 @@ export async function runListenerDoctor(
     }
 
     if (sessionId) {
+      const statusTool = metaToolName("status", options.toolPrefix);
       const statusResponse = await fetch(mcpUrl, {
         method: "POST",
         headers: {
@@ -409,7 +412,7 @@ export async function runListenerDoctor(
           jsonrpc: "2.0",
           method: "tools/call",
           params: {
-            name: "callmux_status",
+            name: statusTool,
             arguments: { sessions: true, recommendations: false },
           },
           id: 2,
@@ -423,9 +426,9 @@ export async function runListenerDoctor(
         body: statusPayload ?? statusBody,
       };
       if (!statusResponse.ok) {
-        issues.push(`callmux_status returned HTTP ${statusResponse.status}`);
+        issues.push(`${statusTool} returned HTTP ${statusResponse.status}`);
       } else if (jsonRpcStatusError) {
-        issues.push(`callmux_status failed: ${jsonRpcStatusError}`);
+        issues.push(`${statusTool} failed: ${jsonRpcStatusError}`);
       }
 
       if (options.cwd && isRecord(statusPayload)) {

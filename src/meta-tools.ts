@@ -41,12 +41,182 @@ const BATCH_ITEM_SCHEMA = {
   additionalProperties: true,
 } as const;
 
+export const DEFAULT_TOOL_PREFIX = "callmux";
+export const MAX_TOOL_PREFIX_LENGTH = 48;
+
+export const META_TOOL_OPERATIONS = [
+  "parallel",
+  "batch",
+  "pipeline",
+  "search_tools",
+  "get_result",
+  "call",
+  "dry_run",
+  "recipe_run",
+  "recipe_dry_run",
+  "cache_clear",
+  "status",
+] as const;
+
+export type MetaToolOperation = (typeof META_TOOL_OPERATIONS)[number];
+
+const META_TOOL_OPERATION_SET = new Set<string>(META_TOOL_OPERATIONS);
+
+export const DOWNSTREAM_CAPABLE_META_OPERATIONS = new Set<MetaToolOperation>([
+  "call",
+  "batch",
+  "parallel",
+  "pipeline",
+  "recipe_run",
+]);
+
+const TOOL_PREFIX_PATTERN = /^[A-Za-z0-9][A-Za-z0-9-]*(?:_[A-Za-z0-9-]+)*$/;
+
+export function validateToolPrefix(
+  value: unknown,
+  optionName = "toolPrefix"
+): string {
+  if (typeof value !== "string") {
+    throw new Error(`${optionName} must be a string`);
+  }
+  if (value.length === 0) {
+    throw new Error(`${optionName} must be a non-empty string`);
+  }
+  if (value.length > MAX_TOOL_PREFIX_LENGTH) {
+    throw new Error(
+      `${optionName} must be at most ${MAX_TOOL_PREFIX_LENGTH} characters`
+    );
+  }
+  if (value.endsWith("_") || value.includes("__")) {
+    throw new Error(`${optionName} must not end with "_" or contain "__"`);
+  }
+  if (!TOOL_PREFIX_PATTERN.test(value)) {
+    throw new Error(
+      `${optionName} must start with an ASCII letter or digit and contain only ASCII letters, digits, underscores, and hyphens`
+    );
+  }
+  return value;
+}
+
+export function normalizeToolPrefix(prefix?: string): string {
+  return prefix === undefined
+    ? DEFAULT_TOOL_PREFIX
+    : validateToolPrefix(prefix, "toolPrefix");
+}
+
+export function metaToolName(
+  operation: MetaToolOperation,
+  prefix?: string
+): string {
+  return `${prefix ?? DEFAULT_TOOL_PREFIX}_${operation}`;
+}
+
+export function parseMetaToolOperation(
+  toolName: string,
+  prefix?: string
+): MetaToolOperation | undefined {
+  const expectedPrefix = `${prefix ?? DEFAULT_TOOL_PREFIX}_`;
+  if (!toolName.startsWith(expectedPrefix)) return undefined;
+  const suffix = toolName.slice(expectedPrefix.length);
+  return META_TOOL_OPERATION_SET.has(suffix)
+    ? (suffix as MetaToolOperation)
+    : undefined;
+}
+
+export function isMetaToolName(toolName: string, prefix?: string): boolean {
+  return parseMetaToolOperation(toolName, prefix) !== undefined;
+}
+
+export function isMetaGetResultInvocation(
+  args: unknown,
+  prefix?: string
+): args is { arguments?: unknown } {
+  if (args === null || typeof args !== "object" || Array.isArray(args)) {
+    return false;
+  }
+  const record = args as Record<string, unknown>;
+  const effective = prefix ?? DEFAULT_TOOL_PREFIX;
+  return (
+    record.tool === metaToolName("get_result", effective) &&
+    (record.server === undefined ||
+      record.server === effective ||
+      record.server === DEFAULT_TOOL_PREFIX)
+  );
+}
+
+export function inferToolPrefixFromToolList(
+  tools: readonly Tool[]
+): string | undefined {
+  const names = new Set(tools.map((tool) => tool.name));
+  for (const name of names) {
+    if (!name.endsWith("_call")) continue;
+    const candidate = name.slice(0, -"_call".length);
+    if (!TOOL_PREFIX_PATTERN.test(candidate) || candidate.length > MAX_TOOL_PREFIX_LENGTH) {
+      continue;
+    }
+    if (
+      names.has(`${candidate}_status`) &&
+      names.has(`${candidate}_search_tools`)
+    ) {
+      return candidate;
+    }
+  }
+  return undefined;
+}
+
+export interface MetaToolCollision {
+  server: string;
+  toolName: string;
+  qualifiedName: string;
+  operation: MetaToolOperation;
+}
+
+export function findMetaToolCollisions(
+  tools: ReadonlyArray<{ qualifiedName: string; server: string; tool: Tool }>,
+  prefix?: string
+): MetaToolCollision[] {
+  const effective = normalizeToolPrefix(prefix);
+  const collisions: MetaToolCollision[] = [];
+  for (const entry of tools) {
+    const operation = parseMetaToolOperation(entry.qualifiedName, effective);
+    if (operation) {
+      collisions.push({
+        server: entry.server,
+        toolName: entry.tool.name,
+        qualifiedName: entry.qualifiedName,
+        operation,
+      });
+    }
+  }
+  return collisions;
+}
+
+export function formatMetaToolCollisionError(
+  collisions: readonly MetaToolCollision[],
+  prefix?: string
+): string {
+  const effective = prefix ?? DEFAULT_TOOL_PREFIX;
+  const details = collisions
+    .map((collision) => `"${collision.qualifiedName}" (server "${collision.server}")`)
+    .join(", ");
+  return (
+    `Meta-tool name collision with toolPrefix "${effective}": downstream tool(s) ${details} ` +
+    `conflict with exposed meta-tool names. Choose a different toolPrefix or rename/filter the downstream server's tools.`
+  );
+}
+
 /**
- * Meta-tool definitions that callmux exposes alongside proxied tools.
+ * Build meta-tool definitions with the configured prefix (default: "callmux").
  */
-export const META_TOOLS: Tool[] = [
+export function buildMetaTools(prefix?: string): Tool[] {
+  const effectivePrefix = normalizeToolPrefix(prefix);
+  const callTool = metaToolName("call", effectivePrefix);
+  const getResultTool = metaToolName("get_result", effectivePrefix);
+  const searchToolsTool = metaToolName("search_tools", effectivePrefix);
+
+  return [
   {
-    name: "callmux_parallel",
+    name: metaToolName("parallel", effectivePrefix),
     description:
       "Run independent calls concurrently: {calls:[{tool,server?,arguments}]}. " +
       "Returns status, counts, failedIndexes and per-call results; retry only failedIndexes.",
@@ -92,7 +262,7 @@ export const META_TOOLS: Tool[] = [
     },
   },
   {
-    name: "callmux_batch",
+    name: metaToolName("batch", effectivePrefix),
     description:
       'Call one tool per item: {"tool":"get_item","items":[{"arguments":{"id":"1"}}]}; flat items [{"id":"1"}] also work. ' +
       "Retry only failedIndexes.",
@@ -128,7 +298,7 @@ export const META_TOOLS: Tool[] = [
     },
   },
   {
-    name: "callmux_pipeline",
+    name: metaToolName("pipeline", effectivePrefix),
     description:
       "Run dependent steps in order: {steps:[{tool,arguments,inputMapping}]}. " +
       "On failure it stops and returns status=failed, failedStep and prior outputs.",
@@ -179,7 +349,7 @@ export const META_TOOLS: Tool[] = [
     },
   },
   {
-    name: "callmux_search_tools",
+    name: searchToolsTool,
     description:
       "Find downstream tools by name, server, description or field. Use first when the tool name is unknown. " +
       "includeSchema:true adds types, required and enums.",
@@ -217,10 +387,10 @@ export const META_TOOLS: Tool[] = [
     },
   },
   {
-    name: "callmux_get_result",
+    name: getResultTool,
     description:
       "Page a stored result by ref: {ref,path?,offset?,limit?,fields?,search?}. " +
-      "If deferred, use callmux_call with tool=callmux_get_result and arguments={ref}.",
+      `If deferred, use ${callTool} with tool=${getResultTool} and arguments={ref}.`,
     inputSchema: {
       type: "object" as const,
       properties: {
@@ -259,10 +429,10 @@ export const META_TOOLS: Tool[] = [
     },
   },
   {
-    name: "callmux_call",
+    name: callTool,
     description:
       "Call one tool: {tool,server?,arguments}; server is optional if the name is unique. " +
-      "Find it via callmux_search_tools. tool=callmux_get_result pages refs.",
+      `Find it via ${searchToolsTool}. tool=${getResultTool} pages refs.`,
     inputSchema: {
       type: "object" as const,
       properties: {
@@ -301,7 +471,7 @@ export const META_TOOLS: Tool[] = [
     },
   },
   {
-    name: "callmux_dry_run",
+    name: metaToolName("dry_run", effectivePrefix),
     description:
       "Preview call/parallel/batch/pipeline input without executing: resolves routing and $file/$text refs; " +
       "returns planned calls, warnings and per-call errors.",
@@ -375,7 +545,7 @@ export const META_TOOLS: Tool[] = [
     },
   },
   {
-    name: "callmux_recipe_run",
+    name: metaToolName("recipe_run", effectivePrefix),
     description:
       "Run a named recipe from callmux config. Recipes expand into call, parallel, batch, " +
       "or pipeline meta-tool calls and support structured parameter substitution.",
@@ -397,7 +567,7 @@ export const META_TOOLS: Tool[] = [
     },
   },
   {
-    name: "callmux_recipe_dry_run",
+    name: metaToolName("recipe_dry_run", effectivePrefix),
     description:
       "Preview a named recipe without executing: expands parameters, then validates routing, " +
       "argument refs, cache-hit candidates and per-call errors.",
@@ -419,7 +589,7 @@ export const META_TOOLS: Tool[] = [
     },
   },
   {
-    name: "callmux_cache_clear",
+    name: metaToolName("cache_clear", effectivePrefix),
     description: "Clear the callmux result cache. Optionally scope by tool name and/or server.",
     inputSchema: {
       type: "object" as const,
@@ -437,7 +607,7 @@ export const META_TOOLS: Tool[] = [
     },
   },
   {
-    name: "callmux_status",
+    name: metaToolName("status", effectivePrefix),
     description:
       "Check callmux and downstream server health. Returns instance identity, servers, tools, " +
       "cache stats and config. Use it when routing fails.",
@@ -478,4 +648,10 @@ export const META_TOOLS: Tool[] = [
       additionalProperties: false,
     },
   },
-];
+  ];
+}
+
+/**
+ * Meta-tool definitions that callmux exposes alongside proxied tools (default prefix).
+ */
+export const META_TOOLS: Tool[] = buildMetaTools(DEFAULT_TOOL_PREFIX);

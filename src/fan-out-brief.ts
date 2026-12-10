@@ -1,6 +1,7 @@
 import type { CallToolResult } from "@modelcontextprotocol/sdk/types.js";
 import { jsonResult } from "./results.js";
 import { retrievalCall } from "./response-store.js";
+import { metaToolName } from "./meta-tools.js";
 import type { OutputFormat } from "./output-format.js";
 
 /**
@@ -22,6 +23,7 @@ export interface BriefLimits {
 export interface BriefSink {
   retain: ResultRetainer;
   limits: BriefLimits;
+  toolPrefix?: string;
 }
 
 /** Full batch/parallel output; `results[i]` is the call or item at index i. */
@@ -95,12 +97,13 @@ function byteLength(value: unknown): number {
  * Only when the index list alone exceeds the bound does it stay larger.
  */
 export function briefFanOutResult(
-  tool: "callmux_batch" | "callmux_parallel",
+  operation: "batch" | "parallel",
   full: FanOutPayload,
   outputFormat: OutputFormat | undefined,
   sink: BriefSink
 ): CallToolResult {
   const { maxResultBytes, maxStringChars, maxArrayItems } = sink.limits;
+  const tool = metaToolName(operation, sink.toolPrefix);
   // structuredContent alone is what callmux_get_result pages; skip rendering text.
   const ref = sink.retain(tool, { content: [], structuredContent: full });
 
@@ -118,7 +121,7 @@ export function briefFanOutResult(
     const call = entry.call;
     return {
       index,
-      ...(tool === "callmux_parallel" && isRecord(call) && typeof call.tool === "string"
+      ...(operation === "parallel" && isRecord(call) && typeof call.tool === "string"
         ? { tool: call.tool }
         : {}),
       code,
@@ -143,7 +146,13 @@ export function briefFanOutResult(
     failures: entries.slice(0, keep),
     ...(keep < failed ? { failuresOmitted: failed - keep } : {}),
     ...(ref
-      ? { full: { ref, failurePath: "results.{index}", retrieval: retrievalCall(ref, "results") } }
+      ? {
+          full: {
+            ref,
+            failurePath: "results.{index}",
+            retrieval: retrievalCall(ref, "results", sink.toolPrefix),
+          },
+        }
       : {}),
     ...(warnings.length > 0 ? { warnings } : {}),
   }, { outputFormat });

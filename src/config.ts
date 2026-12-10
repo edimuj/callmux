@@ -26,6 +26,7 @@ import type {
 import { hashBearerToken, parseScryptTokenHash } from "./auth.js";
 import { isValidCidrOrIp } from "./abuse.js";
 import { isOutputFormat } from "./output-format.js";
+import { validateToolPrefix } from "./meta-tools.js";
 
 const SUPPORTED_OIDC_JWT_ALGORITHMS = new Set([
   "RS256",
@@ -1414,6 +1415,10 @@ async function parseConfigDocument(
       parsed.exposeMetaTools,
       "exposeMetaTools"
     );
+    const toolPrefix =
+      parsed.toolPrefix === undefined
+        ? undefined
+        : validateToolPrefix(parsed.toolPrefix, "toolPrefix");
     if (metaOnly === true && exposeMetaTools === false) {
       throw new Error(
         "metaOnly and exposeMetaTools:false are mutually exclusive - that would expose no tools"
@@ -1579,6 +1584,9 @@ async function parseConfigDocument(
         : {}),
       ...(parsed.exposeMetaTools !== undefined
         ? { exposeMetaTools }
+        : {}),
+      ...(toolPrefix !== undefined
+        ? { toolPrefix }
         : {}),
       ...(parsed.descriptionMaxLength !== undefined
         ? {
@@ -1833,6 +1841,7 @@ export function configFromArgs(args: string[]): CallmuxConfig {
   let callTimeoutMs: number | undefined;
   let strictStartup = false;
   let metaOnly = false;
+  let toolPrefix: string | undefined;
   let descriptionMaxLength: number | undefined;
   let outputFormat: CallmuxConfig["outputFormat"];
   let requestBodyMaxBytes: number | undefined;
@@ -1889,6 +1898,10 @@ export function configFromArgs(args: string[]): CallmuxConfig {
       env[pair.slice(0, eqIdx)] = pair.slice(eqIdx + 1);
     } else if (args[i] === "--meta-only") {
       metaOnly = true;
+    } else if (args[i] === "--tool-prefix") {
+      const raw = readOptionValue(args, i, optionsLimit, "--tool-prefix");
+      toolPrefix = validateToolPrefix(raw, "--tool-prefix");
+      i++;
     } else if (args[i] === "--strict-startup") {
       strictStartup = true;
     } else if (args[i] === "--description-max-length") {
@@ -1959,6 +1972,7 @@ export function configFromArgs(args: string[]): CallmuxConfig {
       ...(callTimeoutMs !== undefined ? { callTimeoutMs } : {}),
       ...(strictStartup ? { strictStartup } : {}),
       ...(metaOnly ? { metaOnly } : {}),
+      ...(toolPrefix !== undefined ? { toolPrefix } : {}),
       ...(descriptionMaxLength ? { descriptionMaxLength } : {}),
       ...(outputFormat ? { outputFormat } : {}),
       ...(requestBodyMaxBytes !== undefined ? { requestBodyMaxBytes } : {}),
@@ -1991,6 +2005,7 @@ export function configFromArgs(args: string[]): CallmuxConfig {
     ...(callTimeoutMs !== undefined ? { callTimeoutMs } : {}),
     ...(strictStartup ? { strictStartup } : {}),
     ...(metaOnly ? { metaOnly } : {}),
+    ...(toolPrefix !== undefined ? { toolPrefix } : {}),
     ...(descriptionMaxLength ? { descriptionMaxLength } : {}),
     ...(outputFormat ? { outputFormat } : {}),
     ...(requestBodyMaxBytes !== undefined ? { requestBodyMaxBytes } : {}),
