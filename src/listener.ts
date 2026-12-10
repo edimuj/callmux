@@ -6,16 +6,28 @@ import { isAbsolute, dirname, join, resolve as resolvePath } from "node:path";
 import { homedir } from "node:os";
 import { readFile, writeFile, mkdir, rename } from "node:fs/promises";
 import { fileURLToPath } from "node:url";
-import { Server } from "@modelcontextprotocol/sdk/server/index.js";
 import {
-  CallToolRequestSchema,
-  ListToolsRequestSchema,
+  NodeStreamableHTTPServerTransport,
+  SSEServerTransport,
+  Server,
+  asLegacySseTransport,
+  createMcpHandler,
   isInitializeRequest,
-} from "@modelcontextprotocol/sdk/types.js";
-import type { CallToolResult, Tool } from "@modelcontextprotocol/sdk/types.js";
-import type { Transport } from "@modelcontextprotocol/sdk/shared/transport.js";
-import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/streamableHttp.js";
-import { SSEServerTransport } from "@modelcontextprotocol/sdk/server/sse.js";
+  isLegacyRequest,
+  normalizeServerContext,
+  setToolsCallHandler,
+  setToolsListHandler,
+  toNodeHandler,
+  toWebRequest,
+} from "./mcp-sdk/server.js";
+import type {
+  CallToolResult,
+  McpHttpHandler,
+  ProtocolEra,
+  Tool,
+  Transport,
+} from "./mcp-sdk/types.js";
+import { VERSION } from "./version.js";
 import type { UpstreamManager } from "./upstream.js";
 import type { CallCache } from "./cache.js";
 import {
@@ -157,6 +169,7 @@ interface RequestContext {
   remoteIp?: string;
   principal?: AuthorizationPrincipal;
   payload?: unknown;
+  httpReq?: IncomingMessage;
   abortController: AbortController;
   // Set when the request was rejected because it carried a stale/unknown
   // Mcp-Session-Id (a 404 telling the client to re-initialize). Expected churn
@@ -269,6 +282,8 @@ export class CallmuxListener {
   private metaTools: Tool[];
   private pendingSessionInitializations = 0;
   private sessionSweepTimer: ReturnType<typeof setInterval> | undefined;
+  private modernHandler: McpHttpHandler;
+  private modernNodeHandler: ReturnType<typeof toNodeHandler>;
 
   constructor(options: ListenerOptions) {
     this.options = options;
@@ -303,6 +318,20 @@ export class CallmuxListener {
     this.sessionInactivityTtlMs = this.resolveSessionInactivityTtlMs(options.config);
     this.maxSessions = options.config.listenerMaxSessions ?? DEFAULT_LISTENER_MAX_SESSIONS;
     this.validateSecurityPosture(options.config, this.authConfig);
+    this.modernHandler = createMcpHandler(
+      (ctx) => this.createMcpServer(ctx.era),
+      {
+        legacy: "reject",
+        onerror: (error) => {
+          process.stderr.write(`[callmux] MCP modern handler error: ${error.message}\n`);
+        },
+      }
+    );
+    this.modernNodeHandler = toNodeHandler(this.modernHandler, {
+      onerror: (error) => {
+        process.stderr.write(`[callmux] MCP modern adapter error: ${error.message}\n`);
+      },
+    });
   }
 
   applyRuntimeConfig(config: CallmuxConfig): void {
@@ -575,11 +604,15 @@ export class CallmuxListener {
         ])
       )
     );
+    const closeModern = settleWithin(
+      this.modernHandler.close(),
+      DEFAULT_LISTENER_CLOSE_TIMEOUT_MS
+    );
 
     const server = this.httpServer;
     this.httpServer = undefined;
     if (!server) {
-      await closeSessions;
+      await Promise.allSettled([closeSessions, closeModern]);
       return;
     }
 
@@ -601,11 +634,11 @@ export class CallmuxListener {
       }, DEFAULT_LISTENER_CLOSE_TIMEOUT_MS);
     });
 
-    await Promise.allSettled([closeSessions, closeServer]);
+    await Promise.allSettled([closeSessions, closeModern, closeServer]);
   }
 
   private handleReady(res: ServerResponse, context: RequestContext): void {
-    const status = handleStatus(
+    const rawStatus = handleStatus(
       this.options.upstream,
       this.options.cache,
       this.options.maxConcurrency,
@@ -619,7 +652,8 @@ export class CallmuxListener {
       undefined,
       this.schemaCompressionDiagnostics(),
       this.toolPrefix
-    ).structuredContent as Record<string, unknown>;
+    ).structuredContent;
+    const status = isRecord(rawStatus) ? rawStatus : {};
     const wrappedServers = Array.isArray(status.wrappedServers) ? status.wrappedServers : [];
     const servers = Array.isArray(status.servers) ? status.servers : [];
     const state = status.status === "ok"
@@ -645,6 +679,7 @@ export class CallmuxListener {
       path,
       startTimeMs: Date.now(),
       remoteIp: req.socket.remoteAddress ?? undefined,
+      httpReq: req,
       abortController: new AbortController(),
     };
 
@@ -1459,7 +1494,7 @@ export class CallmuxListener {
     for (const [id, session] of this.sessions) {
       // Legacy SSE sessions are tied to an open response and are removed by
       // its close event. TTL applies to resumable streamable HTTP sessions.
-      if (!(session.transport instanceof StreamableHTTPServerTransport)) continue;
+      if (!(session.transport instanceof NodeStreamableHTTPServerTransport)) continue;
       if (session.activeRequests > 0) continue;
       if (now - session.lastActivityMs < this.sessionInactivityTtlMs) continue;
       this.removeSession(id, session, "inactivity TTL");
@@ -1534,7 +1569,7 @@ export class CallmuxListener {
     if (req.method !== "POST") {
       if (sessionId && this.sessions.has(sessionId)) {
         const session = this.sessions.get(sessionId)!;
-        if (!(session.transport instanceof StreamableHTTPServerTransport)) {
+        if (!(session.transport instanceof NodeStreamableHTTPServerTransport)) {
           this.writeJsonRpcError(
             res,
             400,
@@ -1585,7 +1620,7 @@ export class CallmuxListener {
     // capacity eviction to close it while its body is still arriving.
     const existingSession = sessionId ? this.sessions.get(sessionId) : undefined;
     const existingStreamableSession =
-      existingSession?.transport instanceof StreamableHTTPServerTransport
+      existingSession?.transport instanceof NodeStreamableHTTPServerTransport
         ? existingSession
         : undefined;
 
@@ -1607,6 +1642,14 @@ export class CallmuxListener {
       const effectiveLimit = this.resolveEffectiveRequestBodyMaxBytes(parsed, requestedLimit);
       if (effectiveLimit !== undefined && bytes > effectiveLimit) {
         throw new PayloadTooLargeError(effectiveLimit);
+      }
+
+      const webReq = await toWebRequest(req, parsed, {
+        signal: context.abortController.signal,
+      });
+      if (!(await isLegacyRequest(webReq, parsed))) {
+        await this.modernNodeHandler(req, res, parsed);
+        return;
       }
 
       // Parse the bounded request before protocol errors so JSON-RPC responses
@@ -1637,7 +1680,7 @@ export class CallmuxListener {
         return;
       }
       if (existingStreamableSession && sessionId) {
-        const transport = existingStreamableSession.transport as StreamableHTTPServerTransport;
+        const transport = existingStreamableSession.transport as NodeStreamableHTTPServerTransport;
         this.setSessionCwdFromHeader(existingStreamableSession, req);
         this.setSessionForwardedHeadersFromRequest(existingStreamableSession, req);
         await transport.handleRequest(req, res, parsed);
@@ -1664,9 +1707,9 @@ export class CallmuxListener {
           this.releaseSessionReservation();
         };
         let server: Server | undefined;
-        let transport: StreamableHTTPServerTransport | undefined;
+        let transport: NodeStreamableHTTPServerTransport | undefined;
         try {
-          transport = new StreamableHTTPServerTransport({
+          transport = new NodeStreamableHTTPServerTransport({
             sessionIdGenerator: () => randomUUID(),
             onsessioninitialized: (sid: string) => {
               releaseReservedSlot();
@@ -1690,7 +1733,7 @@ export class CallmuxListener {
             void settleWithin(session.server.close(), DEFAULT_LISTENER_CLOSE_TIMEOUT_MS);
           };
 
-          server = this.createSession(transport);
+          server = this.createMcpServer("legacy");
           await server.connect(transport);
           await transport.handleRequest(req, res, parsed);
         } finally {
@@ -1731,7 +1774,7 @@ export class CallmuxListener {
   }
 
   private transportName(transport: Transport): "streamable-http" | "sse" | "unknown" {
-    if (transport instanceof StreamableHTTPServerTransport) return "streamable-http";
+    if (transport instanceof NodeStreamableHTTPServerTransport) return "streamable-http";
     if (transport instanceof SSEServerTransport) return "sse";
     return "unknown";
   }
@@ -1754,9 +1797,10 @@ export class CallmuxListener {
     let transport: SSEServerTransport | undefined;
     try {
       transport = new SSEServerTransport("/messages", res);
-      const server = this.createSession(transport);
+      const sseTransport = asLegacySseTransport(transport);
+      const server = this.createMcpServer("legacy");
       const entry: SessionEntry = {
-        transport,
+        transport: sseTransport,
         server,
         ...this.sessionCwdFromHeader(req),
         ...this.sessionForwardedHeadersFromRequest(req),
@@ -1772,7 +1816,7 @@ export class CallmuxListener {
       // close the paired MCP Server instead of leaving it retained.
       res.once("close", () => this.removeSession(transport!.sessionId, entry, ""));
 
-      await server.connect(transport);
+      await server.connect(sseTransport);
     } catch (error) {
       if (transport) {
         const entry = this.sessions.get(transport.sessionId);
@@ -1941,24 +1985,16 @@ export class CallmuxListener {
     session: SessionEntry | undefined,
     server: Server,
     extra: {
+      meta?: unknown;
       _meta?: unknown;
       sessionId?: string;
-      sendRequest?: unknown;
       signal?: AbortSignal;
+      era?: ProtocolEra;
     }
   ): Promise<ToolCallContext> {
-    const signal = combineAbortSignals(
-      extra.signal,
-      this.requestContext.getStore()?.abortController.signal
-    );
-    const context: ToolCallContext = {
-      ...(signal ? { signal } : {}),
-      ...(extra.sessionId ? { sessionId: extra.sessionId } : {}),
-      ...(session?.forwardedHeaders ? { forwardedHeaders: session.forwardedHeaders } : {}),
-      transport: session?.clientKind === "cli" ? "cli" : "mcp",
-    };
-
-    const metaCwd = this.cwdFromMeta(extra._meta);
+    const era = extra.era ?? "legacy";
+    const context = this.bareToolCallContext(session, extra);
+    const metaCwd = this.cwdFromMeta(extra.meta ?? extra._meta);
     if (session && metaCwd) {
       session.cwd = metaCwd;
       session.cwdSource = "meta";
@@ -1966,6 +2002,13 @@ export class CallmuxListener {
 
     if (session?.cwd) {
       return { ...context, cwd: session.cwd };
+    }
+
+    if (era !== "legacy") {
+      const req = this.requestContext.getStore()?.httpReq;
+      const headerCwd = req ? this.sessionCwdFromHeader(req).cwd : undefined;
+      const cwd = metaCwd ?? headerCwd;
+      return cwd ? { ...context, cwd } : context;
     }
 
     if (!session || session.rootsAttempted || !server.getClientCapabilities()?.roots) {
@@ -1976,7 +2019,7 @@ export class CallmuxListener {
     try {
       const result = await server.listRoots(undefined, {
         timeout: 1_000,
-        ...(signal ? { signal } : {}),
+        ...(context.signal ? { signal: context.signal } : {}),
       });
       const cwd = this.cwdFromRoots(result.roots);
       if (cwd) {
@@ -1993,15 +2036,22 @@ export class CallmuxListener {
     session: SessionEntry | undefined,
     extra: { sessionId?: string; signal?: AbortSignal }
   ): ToolCallContext {
+    const reqContext = this.requestContext.getStore();
+    const req = reqContext?.httpReq;
     const signal = combineAbortSignals(
       extra.signal,
-      this.requestContext.getStore()?.abortController.signal
+      reqContext?.abortController.signal
     );
+    const forwardedHeaders =
+      session?.forwardedHeaders ??
+      (req ? this.sessionForwardedHeadersFromRequest(req).forwardedHeaders : undefined);
+    const clientKind =
+      session?.clientKind ?? (req ? this.clientKindFromHeader(req) : undefined);
     return {
       ...(signal ? { signal } : {}),
       ...(extra.sessionId ? { sessionId: extra.sessionId } : {}),
-      ...(session?.forwardedHeaders ? { forwardedHeaders: session.forwardedHeaders } : {}),
-      transport: session?.clientKind === "cli" ? "cli" : "mcp",
+      ...(forwardedHeaders ? { forwardedHeaders } : {}),
+      transport: clientKind === "cli" ? "cli" : "mcp",
     };
   }
 
@@ -2089,17 +2139,23 @@ export class CallmuxListener {
 
   // ─── Session factory ───────────────────────────────────────────
 
-  private createSession(transport: Transport): Server {
+  private createMcpServer(era: ProtocolEra): Server {
     const server = new Server(
-      { name: "callmux", version: "0.1.0" },
-      { capabilities: { tools: { listChanged: true } } }
+      { name: "callmux", version: VERSION },
+      {
+        capabilities:
+          era === "modern"
+            ? { tools: {} }
+            : { tools: { listChanged: true } },
+      }
     );
 
-    server.setRequestHandler(ListToolsRequestSchema, async () => ({
+    setToolsListHandler(server, async () => ({
       tools: this.currentTools(),
     }));
 
-    server.setRequestHandler(CallToolRequestSchema, async (request, extra) => {
+    setToolsCallHandler(server, async (request, ctx) => {
+      const normalized = normalizeServerContext(server, ctx, era);
       const { upstream, cache, maxConcurrency, config } = this.options;
       const name = request.params.name;
       const args = request.params.arguments;
@@ -2107,12 +2163,14 @@ export class CallmuxListener {
       let cacheHit = false;
       let target: ResponseShieldTarget | undefined;
       const principal = this.authzContext.getStore();
-      const session = extra.sessionId ? this.sessions.get(extra.sessionId) : undefined;
+      const session = normalized.sessionId
+        ? this.sessions.get(normalized.sessionId)
+        : undefined;
       const active = this.beginActiveToolCall(
         name,
         args,
         session,
-        extra.sessionId,
+        normalized.sessionId,
         this.toolCallTimeoutBudgetMs(name, args)
       );
       const releaseUpstream = this.retainUpstream(upstream);
@@ -2132,13 +2190,16 @@ export class CallmuxListener {
             startedAt,
             false,
             args,
-            this.bareToolCallContext(session, extra)
+            this.bareToolCallContext(session, normalized)
           );
-          return denied;
+          return server.projectCallToolResult(
+            denied,
+            this.advertisedOutputSchemaFor(name)
+          );
         }
         const baseToolContext = this.toolRequestNeedsSessionCwd(upstream, name, args)
-          ? await this.resolveToolCallContext(session, server, extra)
-          : this.bareToolCallContext(session, extra);
+          ? await this.resolveToolCallContext(session, server, normalized)
+          : this.bareToolCallContext(session, normalized);
         const toolContext: ToolCallContext = {
           ...baseToolContext,
         };
@@ -2349,7 +2410,10 @@ export class CallmuxListener {
         result = this.finalizeOutputFormat(result, this.outputFormatFor(args));
       }
       this.recordToolCallEvent(name, target, result, startedAt, cacheHit, args, toolContext);
-      return result;
+      return server.projectCallToolResult(
+        result,
+        this.advertisedOutputSchemaFor(name)
+      );
       } finally {
         this.completeActiveToolCall(active.id);
         releaseUpstream();
@@ -2357,6 +2421,14 @@ export class CallmuxListener {
     });
 
     return server;
+  }
+
+  private advertisedOutputSchemaFor(name: string): Record<string, unknown> | undefined {
+    if (parseMetaToolOperation(name, this.toolPrefix) !== undefined) {
+      return undefined;
+    }
+    const schema = this.currentTools().find((tool) => tool.name === name)?.outputSchema;
+    return isRecord(schema) ? schema : undefined;
   }
 
   private currentTools(): Tool[] {

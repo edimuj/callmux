@@ -1,13 +1,16 @@
-import { Client } from "@modelcontextprotocol/sdk/client/index.js";
-import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
-import { Server } from "@modelcontextprotocol/sdk/server/index.js";
 import {
-  CallToolRequestSchema,
-  ListToolsRequestSchema,
-  ToolListChangedNotificationSchema,
-} from "@modelcontextprotocol/sdk/types.js";
-import type { CallToolResult, ListToolsResult, Tool } from "@modelcontextprotocol/sdk/types.js";
-import type { Transport } from "@modelcontextprotocol/sdk/shared/transport.js";
+  Client,
+  StreamableHTTPClientTransport,
+  callClientTool,
+  listToolsPage,
+  onToolsListChanged,
+} from "./mcp-sdk/client.js";
+import {
+  Server,
+  setToolsCallHandler,
+  setToolsListHandler,
+} from "./mcp-sdk/server.js";
+import type { CallToolResult, ListToolsResult, Tool, Transport } from "./mcp-sdk/types.js";
 import { errorResult } from "./results.js";
 import { fetchWithoutUndiciTimeout } from "./http-fetch.js";
 import { sameToolList } from "./tool-list.js";
@@ -90,11 +93,11 @@ export class CallmuxBridge {
       { capabilities: { tools: { listChanged: true } } }
     );
 
-    this.server.setRequestHandler(ListToolsRequestSchema, async (request) => {
+    setToolsListHandler(this.server, async (request) => {
       const cursor = request.params?.cursor;
       try {
         const result = await this.withReconnect(
-          (client) => client.listTools(request.params),
+          (client) => listToolsPage(client, request.params),
           { idempotent: true }
         );
         const previous = this.cachedToolPages.get(cursor);
@@ -123,11 +126,11 @@ export class CallmuxBridge {
       }
     });
 
-    this.server.setRequestHandler(CallToolRequestSchema, async (request, extra) => {
+    setToolsCallHandler(this.server, async (request, ctx) => {
       try {
-        return await this.withReconnect((client) => client.callTool(
+        return await this.withReconnect((client) => callClientTool(
+          client,
           request.params,
-          undefined,
           {
             ...deriveBridgeCallOptions(
               request.params.name,
@@ -135,9 +138,9 @@ export class CallmuxBridge {
               this.options.callTimeoutMs,
               this.options.toolPrefix ?? this.inferredToolPrefix
             ),
-            signal: extra.signal,
+            signal: ctx.mcpReq.signal,
           }
-        ), { idempotent: this.toolAllowsReplay(request.params.name) }) as unknown as CallToolResult;
+        ), { idempotent: this.toolAllowsReplay(request.params.name) });
       } catch (error) {
         const message = error instanceof Error ? error.message : String(error);
         const reconnectable = isReconnectableBridgeError(error);
@@ -290,7 +293,7 @@ export class CallmuxBridge {
   }
 
   private installUpstreamNotificationHandlers(client: Client): void {
-    client.setNotificationHandler(ToolListChangedNotificationSchema, async () => {
+    onToolsListChanged(client, async () => {
       await this.refreshToolList();
     });
   }

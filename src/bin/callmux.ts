@@ -3,7 +3,7 @@
 import { watch, type FSWatcher } from "node:fs";
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { basename, dirname, resolve } from "node:path";
-import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
+import { StdioServerTransport } from "../mcp-sdk/server.js";
 import { CallmuxBridge } from "../bridge.js";
 import { CallmuxProxy } from "../proxy.js";
 import { VERSION } from "../version.js";
@@ -87,7 +87,7 @@ import {
 import * as p from "@clack/prompts";
 import { UpstreamManager } from "../upstream.js";
 import type { CallmuxConfig, ServerConfig } from "../types.js";
-import type { Tool } from "@modelcontextprotocol/sdk/types.js";
+import type { Tool } from "../mcp-sdk/types.js";
 
 const HELP = `
 callmux — Multiplexer for MCP tool calls

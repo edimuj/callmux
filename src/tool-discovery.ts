@@ -1,10 +1,13 @@
-import type { Client } from "@modelcontextprotocol/sdk/client/index.js";
-import type { ListToolsResult, Tool } from "@modelcontextprotocol/sdk/types.js";
+import { listToolsPage, type Client, type ToolListClient } from "./mcp-sdk/client.js";
+import type { ListToolsResult, Tool } from "./mcp-sdk/types.js";
 
 const MAX_TOOL_LIST_PAGES = 1_000;
 
 /** Discover a complete catalog before publishing it, retaining pages for bridges. */
-export async function listAllTools(client: Pick<Client, "listTools">, timeoutMs?: number): Promise<{
+export async function listAllTools(
+  client: Pick<Client, "listTools"> | ToolListClient,
+  timeoutMs?: number
+): Promise<{
   tools: Tool[];
   pages: Map<string | undefined, ListToolsResult>;
 }> {
@@ -15,7 +18,8 @@ export async function listAllTools(client: Pick<Client, "listTools">, timeoutMs?
     : undefined;
   let cursor: string | undefined;
   for (let page = 0; page < MAX_TOOL_LIST_PAGES; page++) {
-    const result = await client.listTools(
+    const result = await listToolsPage(
+      client,
       cursor === undefined ? undefined : { cursor },
       signal ? { signal } : undefined
     );

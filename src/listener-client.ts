@@ -1,4 +1,4 @@
-import type { CallToolResult } from "@modelcontextprotocol/sdk/types.js";
+import type { CallToolResult } from "./mcp-sdk/types.js";
 import { listenerUrls, parseHttpBody } from "./doctor.js";
 
 const MCP_ACCEPT_HEADER = "application/json, text/event-stream";

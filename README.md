@@ -327,6 +327,16 @@ The CLI equivalent is `callmux tools schema <tool>`.
 
 ---
 
+### MCP Protocol Support
+
+callmux negotiates MCP protocol revisions per connection and supports both **`2026-07-28`** and **`2025-11-25`** clients concurrently through the same shared listener (`/mcp`) or independently over stdio, against either `2026-07-28` or `2025-11-25` downstream servers:
+
+- **Supported revisions:** `2026-07-28` (stateless per-request `_meta` envelopes, `server/discover`, conservative compliant cache hints `ttlMs: 0` / `cacheScope: "private"`) and `2025-11-25` (stateful `initialize` / `Mcp-Session-Id` sessions on `/mcp` and legacy `/sse` + `/messages`).
+- **Current scope (tools only):** `tools/list`, `tools/call`, and all callmux meta-tools work across both protocol revisions, including cross-era `structuredContent` projection.
+- **Not yet in this slice on `2026-07-28`:** `subscriptions/listen` tool-change push streams (legacy `2025-11-25` sessions keep `notifications/tools/list_changed`), configurable non-zero `ttlMs` cache hints, `callmux bridge` / CLI one-shot `2026-07-28` client upgrades (both continue speaking `2025-11-25`), non-tool primitives (resources, prompts, sampling, logging), multi-round-trip `input_required`, and `x-mcp-header` parameter mirroring.
+
+---
+
 ## Interactive Setup
 
 The fastest way to go from zero to configured:

@@ -1,18 +1,18 @@
-import type { Tool } from "@modelcontextprotocol/sdk/types.js";
+import type { Tool } from "./mcp-sdk/types.js";
 
 const OUTPUT_FORMAT_PROPERTY = {
   type: "string",
   enum: ["json", "toon", "auto"],
   description:
     "Optional model-facing text output format. structuredContent remains JSON.",
-} as const;
+};
 
 const DETAIL_PROPERTY = {
   type: "string",
   enum: ["full", "brief"],
   description:
     "full (default) inlines every result. brief: counts, failedIndexes, capped failures; every result stays at full.ref, path results.<index>.",
-} as const;
+};
 
 /**
  * One batch item: canonical `{arguments: {...}}` or a flat argument object.
@@ -145,7 +145,7 @@ export function isMetaGetResultInvocation(
 }
 
 export function inferToolPrefixFromToolList(
-  tools: readonly Tool[]
+  tools: readonly Pick<Tool, "name">[]
 ): string | undefined {
   const names = new Set(tools.map((tool) => tool.name));
   for (const name of names) {

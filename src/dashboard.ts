@@ -1,6 +1,6 @@
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
-import type { CallToolResult } from "@modelcontextprotocol/sdk/types.js";
+import type { CallToolResult } from "./mcp-sdk/types.js";
 
 const DEFAULT_DASHBOARD_PATH = "/dashboard";
 const DEFAULT_MAX_EVENTS = 500;

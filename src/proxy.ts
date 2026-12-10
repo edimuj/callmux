@@ -1,11 +1,17 @@
-import { Server } from "@modelcontextprotocol/sdk/server/index.js";
 import { createHash } from "node:crypto";
 import {
-  CallToolRequestSchema,
-  ListToolsRequestSchema,
-} from "@modelcontextprotocol/sdk/types.js";
-import type { CallToolResult, Tool } from "@modelcontextprotocol/sdk/types.js";
-import type { Transport } from "@modelcontextprotocol/sdk/shared/transport.js";
+  Server,
+  serveStdio,
+  setToolsCallHandler,
+  setToolsListHandler,
+} from "./mcp-sdk/server.js";
+import type {
+  CallToolResult,
+  ProtocolEra,
+  StdioServerHandle,
+  Tool,
+  Transport,
+} from "./mcp-sdk/types.js";
 import { UpstreamManager } from "./upstream.js";
 import { CallCache } from "./cache.js";
 import {
@@ -57,7 +63,9 @@ import {
 import { VERSION } from "./version.js";
 
 export class CallmuxProxy {
-  private server: Server;
+  private stdioHandle: StdioServerHandle | undefined;
+  private legacyServer: Server | undefined;
+  private unsubscribeToolSuiteChanges: (() => void) | undefined;
   private upstream: UpstreamManager;
   private cache: CallCache;
   private maxConcurrency: number;
@@ -135,23 +143,44 @@ export class CallmuxProxy {
       instanceId: CallmuxProxy.buildInstanceId(config),
     };
     this.upstream.setInstanceIdentity(this.instanceIdentity);
+  }
 
-    this.server = new Server(
+  private createMcpServer(era: ProtocolEra): Server {
+    const server = new Server(
       { name: "callmux", version: VERSION },
-      { capabilities: { tools: { listChanged: true } } }
+      {
+        capabilities:
+          era === "modern"
+            ? { tools: {} }
+            : { tools: { listChanged: true } },
+      }
     );
 
-    this.server.setRequestHandler(ListToolsRequestSchema, async () => ({
+    setToolsListHandler(server, async () => ({
       tools: this.currentTools(),
     }));
 
-    this.server.setRequestHandler(CallToolRequestSchema, async (request, extra) => {
-      return this.handleToolCall(
+    setToolsCallHandler(server, async (request, ctx) => {
+      const result = await this.handleToolCall(
         request.params.name,
         request.params.arguments,
-        { signal: extra.signal }
+        { signal: ctx.mcpReq.signal }
+      );
+      return server.projectCallToolResult(
+        result,
+        this.advertisedOutputSchemaFor(request.params.name)
       );
     });
+
+    return server;
+  }
+
+  private advertisedOutputSchemaFor(name: string): Record<string, unknown> | undefined {
+    if (parseMetaToolOperation(name, this.toolPrefix) !== undefined) {
+      return undefined;
+    }
+    const schema = this.currentTools().find((tool) => tool.name === name)?.outputSchema;
+    return isRecord(schema) ? schema : undefined;
   }
 
   /** Connect to all downstream servers and build the tool list. Does not bind a client transport. */
@@ -206,11 +235,23 @@ export class CallmuxProxy {
 
   async start(transport: Transport): Promise<void> {
     await this.connectUpstreams();
-    await this.server.connect(transport);
+    await this.stdioHandle?.close();
+    this.legacyServer = undefined;
+    this.stdioHandle = serveStdio(
+      (ctx) => {
+        const server = this.createMcpServer(ctx.era);
+        if (ctx.era === "legacy") {
+          this.legacyServer = server;
+        }
+        return server;
+      },
+      { legacy: "serve", transport }
+    );
     // Listener mode shares this proxy's upstream but notifies its own sessions;
-    // only the directly connected (stdio) server is notified here.
-    this.upstream.subscribeToolSuiteChanges(() => {
-      void this.server.sendToolListChanged().catch(() => undefined);
+    // only the directly connected (stdio) legacy server is notified here.
+    this.unsubscribeToolSuiteChanges?.();
+    this.unsubscribeToolSuiteChanges = this.upstream.subscribeToolSuiteChanges(() => {
+      void this.legacyServer?.sendToolListChanged().catch(() => undefined);
     });
   }
 
@@ -559,8 +600,12 @@ export class CallmuxProxy {
   }
 
   async close(): Promise<void> {
+    this.unsubscribeToolSuiteChanges?.();
+    this.unsubscribeToolSuiteChanges = undefined;
+    this.legacyServer = undefined;
     await this.upstream.close();
-    await this.server.close();
+    await this.stdioHandle?.close();
+    this.stdioHandle = undefined;
   }
 }
 

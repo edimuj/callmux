@@ -1,4 +1,4 @@
-import type { CallToolResult, Tool } from "@modelcontextprotocol/sdk/types.js";
+import type { CallToolResult, Tool } from "./mcp-sdk/types.js";
 import type { CacheEntry, CachePolicyConfig } from "./types.js";
 
 const DEFAULT_MAX_CACHE_ENTRY_BYTES = 8 * 1024 * 1024;

@@ -1,5 +1,5 @@
 import { Agent, fetch as undiciFetch } from "undici";
-import type { FetchLike } from "@modelcontextprotocol/sdk/shared/transport.js";
+import type { FetchLike } from "./mcp-sdk/types.js";
 
 /**
  * undici's default `headersTimeout`/`bodyTimeout` is a fixed 300_000ms. When a

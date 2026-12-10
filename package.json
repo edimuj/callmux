@@ -56,7 +56,10 @@
   ],
   "dependencies": {
     "@clack/prompts": "^1.2.0",
+    "@modelcontextprotocol/client": "^2.5.0",
+    "@modelcontextprotocol/node": "^2.1.2",
     "@modelcontextprotocol/sdk": "^1.29.0",
+    "@modelcontextprotocol/server": "^2.5.0",
     "@toon-format/toon": "^2.3.0",
     "undici": "^7.29.0",
     "yaml": "^2.8.3"

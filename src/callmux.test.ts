@@ -62,7 +62,7 @@ import { handleBatch, handleCall, handleCacheClear, handleDryRun, handleParallel
 import { CallmuxProxy } from "./proxy.js";
 import { createListener } from "./library.js";
 import { mapBounded, UpstreamManager } from "./upstream.js";
-import type { CallToolResult, Tool } from "@modelcontextprotocol/sdk/types.js";
+import type { CallToolResult, Tool } from "./mcp-sdk/types.js";
 import type { CallmuxConfig, ServerConfig, StdioServerConfig, ToolCallContext } from "./types.js";
 import { META_TOOLS } from "./meta-tools.js";
 import { errorResult } from "./results.js";
@@ -3397,7 +3397,7 @@ test("UpstreamManager reconnect diff reports a schema-only tool change", async (
 
 test("UpstreamManager call timeout returns a structured tool error", async () => {
   const upstream = new UpstreamManager(5) as unknown as {
-    clients: Map<string, { callTool: (_params: unknown, _schema?: unknown, _options?: { timeout?: number }) => Promise<CallToolResult> }>;
+    clients: Map<string, { callTool: (_params: unknown, _options?: { timeout?: number }) => Promise<CallToolResult> }>;
     toolMap: Map<string, { server: string; tool: { name: string } }>;
     exposedToolsByServer: Map<string, Set<string>>;
     callTool: (toolName: string, args?: Record<string, unknown>, serverHint?: string) => Promise<CallToolResult>;
@@ -3408,7 +3408,7 @@ test("UpstreamManager call timeout returns a structured tool error", async () =>
     [
       "github",
       {
-        async callTool(_params: unknown, _schema?: unknown, options?: { timeout?: number }) {
+        async callTool(_params: unknown, options?: { timeout?: number }) {
           observedTimeout = options?.timeout;
           const timeout = options?.timeout ?? 1;
           await new Promise((_resolve, reject) =>
@@ -3441,7 +3441,7 @@ test("UpstreamManager call timeout returns a structured tool error", async () =>
 
 test("UpstreamManager defaults tool calls to 180s timeout", async () => {
   const upstream = new UpstreamManager() as unknown as {
-    clients: Map<string, { callTool: (_params: unknown, _schema?: unknown, _options?: { timeout?: number }) => Promise<CallToolResult> }>;
+    clients: Map<string, { callTool: (_params: unknown, _options?: { timeout?: number }) => Promise<CallToolResult> }>;
     toolMap: Map<string, { server: string; tool: { name: string } }>;
     exposedToolsByServer: Map<string, Set<string>>;
     callTool: (toolName: string, args?: Record<string, unknown>, serverHint?: string) => Promise<CallToolResult>;
@@ -3450,7 +3450,7 @@ test("UpstreamManager defaults tool calls to 180s timeout", async () => {
 
   upstream.clients = new Map([
     ["github", {
-      async callTool(_params: unknown, _schema?: unknown, options?: { timeout?: number }) {
+      async callTool(_params: unknown, options?: { timeout?: number }) {
         observedTimeout = options?.timeout;
         return textResult("ok");
       },
@@ -3468,7 +3468,7 @@ test("UpstreamManager defaults tool calls to 180s timeout", async () => {
 
 test("UpstreamManager applies server and per-call timeout overrides", async () => {
   const upstream = new UpstreamManager(180_000) as unknown as {
-    clients: Map<string, { callTool: (_params: unknown, _schema?: unknown, _options?: { timeout?: number }) => Promise<CallToolResult> }>;
+    clients: Map<string, { callTool: (_params: unknown, _options?: { timeout?: number }) => Promise<CallToolResult> }>;
     serverConfigs: Map<string, ServerConfig>;
     toolMap: Map<string, { server: string; tool: { name: string } }>;
     exposedToolsByServer: Map<string, Set<string>>;
@@ -3478,7 +3478,7 @@ test("UpstreamManager applies server and per-call timeout overrides", async () =
 
   upstream.clients = new Map([
     ["github", {
-      async callTool(_params: unknown, _schema?: unknown, options?: { timeout?: number }) {
+      async callTool(_params: unknown, options?: { timeout?: number }) {
         observedTimeouts.push(options?.timeout);
         return textResult("ok");
       },
@@ -3578,7 +3578,7 @@ test("UpstreamManager counts but allows unresolved cwd when requireSessionCwd is
 
 test("UpstreamManager enforces hard call timeout when client ignores SDK timeout", async () => {
   const upstream = new UpstreamManager(5) as unknown as {
-    clients: Map<string, { callTool: (_params: unknown, _schema?: unknown, _options?: { timeout?: number }) => Promise<CallToolResult> }>;
+    clients: Map<string, { callTool: (_params: unknown, _options?: { timeout?: number }) => Promise<CallToolResult> }>;
     toolMap: Map<string, { server: string; tool: { name: string } }>;
     exposedToolsByServer: Map<string, Set<string>>;
     callTool: (toolName: string, args?: Record<string, unknown>, serverHint?: string) => Promise<CallToolResult>;
@@ -3589,7 +3589,7 @@ test("UpstreamManager enforces hard call timeout when client ignores SDK timeout
     [
       "github",
       {
-        async callTool(_params: unknown, _schema?: unknown, options?: { timeout?: number }) {
+        async callTool(_params: unknown, options?: { timeout?: number }) {
           observedTimeout = options?.timeout;
           await new Promise(() => {});
           return textResult("late");
@@ -13965,7 +13965,7 @@ test("stdio bridge emits tool list changed notification when refreshed tools dif
   });
   const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
   let tools = [mockTool("old_tool")];
-  const notifications: Array<{ error: Error | null; tools: Tool[] | null }> = [];
+  const notifications: Array<{ error: Error | null; tools: unknown[] | null }> = [];
   const bridgeClient = new Client(
     { name: "bridge-list-changed-test", version: "1.0" },
     {
@@ -14018,7 +14018,7 @@ test("stdio bridge sends tool list changed on reconnect when tools differ", asyn
   });
   const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
   let tools = [mockTool("alpha")];
-  const notifications: Array<{ error: Error | null; tools: Tool[] | null }> = [];
+  const notifications: Array<{ error: Error | null; tools: unknown[] | null }> = [];
   const bridgeClient = new Client(
     { name: "bridge-reconnect-refresh-test", version: "1.0" },
     {
@@ -14046,7 +14046,7 @@ test("stdio bridge sends tool list changed on reconnect when tools differ", asyn
     await bridgeClient.connect(clientTransport);
 
     const first = await bridgeClient.listTools();
-    assert.deepEqual(first.tools.map((t: Tool) => t.name), ["alpha"]);
+    assert.deepEqual(first.tools.map((t) => t.name), ["alpha"]);
     assert.equal(notifications.length, 0);
 
     // Simulate reconnect: tools changed on upstream
@@ -14293,7 +14293,7 @@ test("stdio bridge forwards upstream tool list changed notifications in steady s
   const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
   let tools = [mockTool("alpha")];
   let upstreamNotificationHandler: (() => Promise<void> | void) | undefined;
-  const notifications: Array<{ error: Error | null; tools: Tool[] | null }> = [];
+  const notifications: Array<{ error: Error | null; tools: unknown[] | null }> = [];
   const bridgeClient = new Client(
     { name: "bridge-upstream-list-changed-test", version: "1.0" },
     {
@@ -14348,7 +14348,7 @@ test("stdio bridge skips notification on reconnect when tools unchanged", async 
   });
   const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
   const tools = [mockTool("stable")];
-  const notifications: Array<{ error: Error | null; tools: Tool[] | null }> = [];
+  const notifications: Array<{ error: Error | null; tools: unknown[] | null }> = [];
   const bridgeClient = new Client(
     { name: "bridge-reconnect-nochange-test", version: "1.0" },
     {
@@ -15608,6 +15608,16 @@ test("listener forwards configured headers to remote downstream per session with
         jsonrpc: "2.0",
         id: message.id,
         result: textResult(req.headers.authorization ?? ""),
+      }));
+      return;
+    }
+
+    if (message.id !== undefined) {
+      res.writeHead(200, { "Content-Type": "application/json" });
+      res.end(JSON.stringify({
+        jsonrpc: "2.0",
+        id: message.id,
+        error: { code: -32601, message: "Method not found" },
       }));
       return;
     }

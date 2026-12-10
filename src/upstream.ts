@@ -1,16 +1,28 @@
-import { Client } from "@modelcontextprotocol/sdk/client/index.js";
-import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
-import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
-import { SSEClientTransport } from "@modelcontextprotocol/sdk/client/sse.js";
 import type { ChildProcess } from "node:child_process";
 import { createHash } from "node:crypto";
 import { constants as fsConstants } from "node:fs";
 import { open, realpath } from "node:fs/promises";
 import { isAbsolute, relative, resolve as resolvePath } from "node:path";
 import { parse as parseYaml } from "yaml";
-import type { Transport } from "@modelcontextprotocol/sdk/shared/transport.js";
-import { ToolListChangedNotificationSchema } from "@modelcontextprotocol/sdk/types.js";
-import type { Tool, CallToolResult } from "@modelcontextprotocol/sdk/types.js";
+import {
+  Client,
+  SSEClientTransport,
+  StdioClientTransport,
+  StreamableHTTPClientTransport,
+  callClientTool,
+  connectWithNegotiation,
+  isModernProtocolError,
+  isNonFallbackHttpConnectError,
+  onToolsListChanged,
+} from "./mcp-sdk/client.js";
+import type {
+  CallToolResult,
+  PriorDiscovery,
+  ProtocolEra,
+  Tool,
+  Transport,
+} from "./mcp-sdk/types.js";
+import { VERSION } from "./version.js";
 import { errorResult } from "./results.js";
 import { fetchWithoutUndiciTimeout } from "./http-fetch.js";
 import { diffToolLists, type ToolListDiff } from "./tool-list.js";
@@ -30,6 +42,8 @@ import type {
 } from "./types.js";
 
 const DEFAULT_CONNECT_TIMEOUT_MS = 30_000;
+const DEFAULT_PROTOCOL_PROBE_TIMEOUT_MS = 10_000;
+const DEFAULT_PRIOR_DISCOVERY_TTL_MS = 5 * 60_000;
 const DEFAULT_CALL_TIMEOUT_MS = 180_000;
 const DEFAULT_CLOSE_TIMEOUT_MS = 1_000;
 const DEFAULT_SESSION_CWD_IDLE_TTL_SECONDS = 600;
@@ -114,6 +128,8 @@ interface ConnectedServer {
   client: Client;
   transport: Transport;
   resolvedTransport: "stdio" | "streamable-http" | "sse";
+  protocolVersion?: string;
+  protocolEra?: ProtocolEra;
   allTools: Tool[];
   tools: Tool[];
   connectDurationMs: number;
@@ -122,12 +138,19 @@ interface ConnectedServer {
 interface UpstreamConnectOptions {
   maxConcurrency?: number;
   connectTimeoutMs?: number;
+  protocolProbeTimeoutMs?: number;
   reconnectPolicy?: ReconnectPolicyConfig;
   sessionCwdIdleTtlSeconds?: number;
   maxScopedClients?: number;
   maxScopedClientsPerServer?: number;
   fileReferenceRoots?: string[];
   strictStartup?: boolean;
+}
+
+interface CachedPriorDiscovery {
+  fingerprint: string;
+  prior: PriorDiscovery;
+  recordedAtMs: number;
 }
 
 export interface PreparedToolCall {
@@ -450,7 +473,10 @@ function classifyToolCallFailure(text: string): ToolCallFailureCategory {
     lower.includes("jsonrpc") ||
     lower.includes("deserialize error") ||
     lower.includes("parse error") ||
-    lower.includes("invalid response frame")
+    lower.includes("invalid response frame") ||
+    lower.includes("header mismatch") ||
+    lower.includes("unsupported protocol version") ||
+    lower.includes("missing required client capability")
   ) {
     return "protocol";
   }
@@ -567,7 +593,9 @@ const SESSION_CWD_UNRESOLVED_HINT =
 function normalizeToolCallFailure(error: unknown): NormalizedToolCallFailure {
   const rawMessages = collectErrorMessages(error);
   const joined = rawMessages.join(" | ");
-  const category = classifyToolCallFailure(joined);
+  const category = isModernProtocolError(error)
+    ? "protocol"
+    : classifyToolCallFailure(joined);
 
   const rootCandidates = rawMessages
     .flatMap((message) => message.split(/\s+\|\s+|\n+/))
@@ -922,6 +950,8 @@ export class UpstreamManager {
   private toolRefreshes = new WeakMap<Client, { rerun: boolean }>();
   private instanceIdentity: InstanceIdentity = { instanceId: "unknown" };
   private connectTimeoutMs = DEFAULT_CONNECT_TIMEOUT_MS;
+  private protocolProbeTimeoutMs: number | undefined;
+  private priorDiscoveries = new Map<string, CachedPriorDiscovery>();
   private reconnectPolicy: EffectiveReconnectPolicy = {
     initialDelayMs: RECONNECT_INITIAL_DELAY_MS,
     maxDelayMs: RECONNECT_MAX_DELAY_MS,
@@ -1021,6 +1051,8 @@ export class UpstreamManager {
     this.removedTools.clear();
     this.serverInfoMap.clear();
     this.serverConcurrency.clear();
+    this.priorDiscoveries.clear();
+    this.protocolProbeTimeoutMs = undefined;
     this.maxScopedClients = DEFAULT_MAX_SCOPED_CLIENTS;
     this.maxScopedClientsPerServer = DEFAULT_MAX_SCOPED_CLIENTS_PER_SERVER;
     this.fileReferenceRoots = [];
@@ -1037,7 +1069,6 @@ export class UpstreamManager {
           DEFAULT_CLOSE_TIMEOUT_MS,
           "downstream client close"
         );
-        if (!this.isChildProcessAlive(stdioChild)) return;
       } catch {
         await this.forceCloseStdioChild(stdioChild);
       }
@@ -1054,7 +1085,7 @@ export class UpstreamManager {
         await this.forceCloseStdioChild(stdioChild);
       }
     }
-    await this.forceCloseStdioChild(stdioChild);
+    await this.forceCloseStdioChild(this.stdioChildProcess(transport) ?? stdioChild);
   }
 
   private async closePendingSessionClientConnects(): Promise<void> {
@@ -1206,6 +1237,148 @@ export class UpstreamManager {
     return new StreamableHTTPClientTransport(url, opts);
   }
 
+  private resolveProtocolProbeTimeoutMs(connectTimeoutMs: number): number {
+    if (this.protocolProbeTimeoutMs !== undefined && this.protocolProbeTimeoutMs > 0) {
+      return this.protocolProbeTimeoutMs;
+    }
+    return Math.min(
+      DEFAULT_PROTOCOL_PROBE_TIMEOUT_MS,
+      Math.max(1_000, Math.floor(connectTimeoutMs * 0.75))
+    );
+  }
+
+  private createMcpClient(mode: "auto" | "legacy", connectTimeoutMs: number): Client {
+    if (mode === "legacy") {
+      return new Client(
+        { name: "callmux", version: VERSION },
+        { capabilities: {}, versionNegotiation: { mode: "legacy" } }
+      );
+    }
+    return new Client(
+      { name: "callmux", version: VERSION },
+      {
+        capabilities: {},
+        versionNegotiation: {
+          mode: "auto",
+          probe: { timeoutMs: this.resolveProtocolProbeTimeoutMs(connectTimeoutMs) },
+        },
+      }
+    );
+  }
+
+  private priorDiscoveryFingerprint(config: ServerConfig): string {
+    if (isHttpServerConfig(config)) {
+      return JSON.stringify({
+        type: "http",
+        url: config.url,
+        transport: config.transport ?? "streamable-http",
+      });
+    }
+    return JSON.stringify({
+      type: "stdio",
+      command: config.command,
+      args: config.args ?? [],
+      cwd: config.cwd,
+    });
+  }
+
+  private getCachedPriorDiscovery(
+    name: string,
+    config: ServerConfig
+  ): PriorDiscovery | undefined {
+    const entry = this.priorDiscoveries.get(name);
+    if (!entry) return undefined;
+    if (
+      entry.fingerprint !== this.priorDiscoveryFingerprint(config) ||
+      Date.now() - entry.recordedAtMs >= DEFAULT_PRIOR_DISCOVERY_TTL_MS
+    ) {
+      this.priorDiscoveries.delete(name);
+      return undefined;
+    }
+    return entry.prior;
+  }
+
+  private recordPriorDiscovery(
+    name: string,
+    config: ServerConfig,
+    client: Client
+  ): void {
+    const era = client.getProtocolEra();
+    const discover = client.getDiscoverResult();
+    let prior: PriorDiscovery | undefined;
+    if (era === "modern" && discover) {
+      prior = { kind: "modern", discover };
+    } else if (era === "legacy") {
+      prior = { kind: "legacy" };
+    }
+    if (!prior) return;
+    this.priorDiscoveries.set(name, {
+      fingerprint: this.priorDiscoveryFingerprint(config),
+      prior,
+      recordedAtMs: Date.now(),
+    });
+  }
+
+  private async connectClientWithPrior(
+    name: string,
+    config: ServerConfig,
+    connectTimeoutMs: number,
+    createTransport: () => Promise<Transport> | Transport,
+    label: string,
+    onAttempt?: (client: Client, transport: Transport) => void
+  ): Promise<{ client: Client; transport: Transport }> {
+    const cachedPrior = this.getCachedPriorDiscovery(name, config);
+    let transport = await createTransport();
+    let client = this.createMcpClient("auto", connectTimeoutMs);
+    onAttempt?.(client, transport);
+    const firstAttempt = connectWithNegotiation(
+      client,
+      transport,
+      cachedPrior ? { prior: cachedPrior } : undefined
+    );
+    firstAttempt.catch(() => undefined);
+    try {
+      await withTimeout(firstAttempt, connectTimeoutMs, label);
+      this.recordPriorDiscovery(name, config, client);
+      return { client, transport };
+    } catch (error) {
+      if (!cachedPrior) {
+        await this.closeQuietly(client, transport);
+        await withTimeout(
+          firstAttempt.then(() => undefined, () => undefined),
+          DEFAULT_CLOSE_TIMEOUT_MS,
+          "downstream probe cleanup"
+        ).catch(() => undefined);
+        throw error;
+      }
+      this.priorDiscoveries.delete(name);
+      await this.closeQuietly(client, transport);
+      await withTimeout(
+        firstAttempt.then(() => undefined, () => undefined),
+        DEFAULT_CLOSE_TIMEOUT_MS,
+        "downstream probe cleanup"
+      ).catch(() => undefined);
+      transport = await createTransport();
+      client = this.createMcpClient("auto", connectTimeoutMs);
+      onAttempt?.(client, transport);
+      const retryAttempt = connectWithNegotiation(client, transport);
+      retryAttempt.catch(() => undefined);
+      try {
+        await withTimeout(retryAttempt, connectTimeoutMs, label);
+        this.recordPriorDiscovery(name, config, client);
+        return { client, transport };
+      } catch (retryError) {
+        await this.closeQuietly(client, transport);
+        await withTimeout(
+          retryAttempt.then(() => undefined, () => undefined),
+          DEFAULT_CLOSE_TIMEOUT_MS,
+          "downstream probe cleanup"
+        ).catch(() => undefined);
+        throw retryError;
+      }
+    }
+  }
+
   private async connectWithFallback(
     name: string,
     config: HttpServerConfig,
@@ -1213,16 +1386,32 @@ export class UpstreamManager {
     forwardedHeaders?: Record<string, string>,
     onAttempt?: (client: Client, transport: Transport) => void
   ): Promise<{ transport: Transport; client: Client; resolvedTransport: "streamable-http" | "sse" }> {
-    if (config.transport) {
+    if (config.transport === "sse") {
       const transport = this.createHttpTransport(config, forwardedHeaders);
-      const client = new Client({ name: "callmux", version: "0.2.0" }, { capabilities: {} });
+      const client = this.createMcpClient("legacy", connectTimeoutMs);
       onAttempt?.(client, transport);
       await withTimeout(
-        client.connect(transport),
+        connectWithNegotiation(client, transport),
         connectTimeoutMs,
         `"${name}" connect`
       );
-      return { transport, client, resolvedTransport: config.transport };
+      return { transport, client, resolvedTransport: "sse" };
+    }
+
+    if (config.transport === "streamable-http") {
+      const connected = await this.connectClientWithPrior(
+        name,
+        config,
+        connectTimeoutMs,
+        () => this.createHttpTransport(config, forwardedHeaders),
+        `"${name}" connect`,
+        onAttempt
+      );
+      return {
+        transport: connected.transport,
+        client: connected.client,
+        resolvedTransport: "streamable-http",
+      };
     }
 
     // Try streamable-http first, fall back to SSE
@@ -1234,23 +1423,34 @@ export class UpstreamManager {
       fetch: fetchWithoutUndiciTimeout,
     };
     try {
-      transport = new StreamableHTTPClientTransport(new URL(config.url), httpOpts);
-      client = new Client({ name: "callmux", version: "0.2.0" }, { capabilities: {} });
-      onAttempt?.(client, transport);
-      await withTimeout(
-        client.connect(transport),
+      const connected = await this.connectClientWithPrior(
+        name,
+        config,
         connectTimeoutMs,
-        `"${name}" streamable-http connect`
+        () => new StreamableHTTPClientTransport(new URL(config.url), httpOpts),
+        `"${name}" streamable-http connect`,
+        (attemptClient, attemptTransport) => {
+          client = attemptClient;
+          transport = attemptTransport;
+          onAttempt?.(attemptClient, attemptTransport);
+        }
       );
-      return { transport, client, resolvedTransport: "streamable-http" };
-    } catch {
+      return {
+        transport: connected.transport,
+        client: connected.client,
+        resolvedTransport: "streamable-http",
+      };
+    } catch (error) {
       await this.closeQuietly(client, transport);
+      if (isNonFallbackHttpConnectError(error)) {
+        throw error;
+      }
       process.stderr.write(`[callmux] "${name}": streamable-http failed, trying SSE fallback\n`);
       const sseTransport = new SSEClientTransport(new URL(config.url), httpOpts);
-      const sseClient = new Client({ name: "callmux", version: "0.2.0" }, { capabilities: {} });
+      const sseClient = this.createMcpClient("legacy", connectTimeoutMs);
       onAttempt?.(sseClient, sseTransport);
       await withTimeout(
-        sseClient.connect(sseTransport),
+        connectWithNegotiation(sseClient, sseTransport),
         connectTimeoutMs,
         `"${name}" SSE connect`
       );
@@ -1274,20 +1474,26 @@ export class UpstreamManager {
         client = result.client;
         resolvedTransport = result.resolvedTransport;
       } else {
-        transport = await this.createStdioTransport(config);
-        client = new Client({ name: "callmux", version: "0.2.0" }, { capabilities: {} });
-        await withTimeout(
-          client.connect(transport),
+        const result = await this.connectClientWithPrior(
+          name,
+          config,
           connectTimeoutMs,
-          `"${name}" connect`
+          () => this.createStdioTransport(config),
+          `"${name}" connect`,
+          (attemptClient, attemptTransport) => {
+            client = attemptClient;
+            transport = attemptTransport;
+          }
         );
+        transport = result.transport;
+        client = result.client;
       }
 
       // The downstream may change its catalog at any time (e.g. a deploy
       // behind a long-lived HTTP session that never reconnects); re-list it in
       // place. Keep notifications pending until this same client is installed.
       const connectedClient = client;
-      connectedClient.setNotificationHandler(ToolListChangedNotificationSchema, async () => {
+      onToolsListChanged(connectedClient, () => {
         this.refreshServerTools(name, connectedClient);
       });
 
@@ -1298,9 +1504,22 @@ export class UpstreamManager {
       );
 
       const tools = exposedToolsFor(config, allTools);
+      const protocolVersion = client.getNegotiatedProtocolVersion();
+      const protocolEra = client.getProtocolEra();
 
       const connectDurationMs = Math.round(performance.now() - startTime);
-      return { name, config, client, transport, resolvedTransport, allTools, tools, connectDurationMs };
+      return {
+        name,
+        config,
+        client,
+        transport,
+        resolvedTransport,
+        protocolVersion,
+        protocolEra,
+        allTools,
+        tools,
+        connectDurationMs,
+      };
     } catch (error) {
       await this.closeQuietly(client, transport);
       throw error;
@@ -1403,6 +1622,8 @@ export class UpstreamManager {
       client,
       transport,
       resolvedTransport,
+      protocolVersion,
+      protocolEra,
       allTools,
       tools,
       connectDurationMs,
@@ -1444,6 +1665,8 @@ export class UpstreamManager {
     }
     this.serverInfoMap.set(name, {
       transport: this.resolvedTransportFor(config, resolvedTransport),
+      ...(protocolVersion ? { protocolVersion } : {}),
+      ...(protocolEra ? { protocolEra } : {}),
       state: "connected",
       connectDurationMs: connectDurationMs ?? 0,
       totalTools: allTools.length,
@@ -1786,8 +2009,11 @@ export class UpstreamManager {
         }
         this.installConnectedServer(connected);
         const info = this.serverInfoMap.get(name);
+        const protocolLabel = connected.protocolEra
+          ? ` [${connected.protocolEra}${connected.protocolVersion ? ` ${connected.protocolVersion}` : ""}]`
+          : "";
         process.stderr.write(
-          `[callmux] Reconnected "${name}": ${info?.exposedTools ?? connected.tools.length} tools\n`
+          `[callmux] Reconnected "${name}"${protocolLabel}: ${info?.exposedTools ?? connected.tools.length} tools\n`
         );
         return true;
       } catch (error) {
@@ -2252,17 +2478,25 @@ export class UpstreamManager {
       if (this.closing || this.lifecycleGeneration !== lifecycleGeneration) {
         throw new Error(`session-scoped server "${server}" connect became stale`);
       }
-      transport = await this.createStdioTransport(config, cwd);
-      if (this.closing || this.lifecycleGeneration !== lifecycleGeneration) {
-        throw new Error(`session-scoped server "${server}" connect became stale`);
-      }
-      client = new Client({ name: "callmux", version: "0.2.0" }, { capabilities: {} });
       try {
-        await withTimeout(
-          client.connect(transport),
+        const connected = await this.connectClientWithPrior(
+          server,
+          config,
           this.connectTimeoutMs,
-          `"${server}" connect (${cwd})`
+          async () => {
+            if (this.closing || this.lifecycleGeneration !== lifecycleGeneration) {
+              throw new Error(`session-scoped server "${server}" connect became stale`);
+            }
+            return this.createStdioTransport(config, cwd);
+          },
+          `"${server}" connect (${cwd})`,
+          (attemptClient, attemptTransport) => {
+            client = attemptClient;
+            transport = attemptTransport;
+          }
         );
+        client = connected.client;
+        transport = connected.transport;
         const { tools: allTools } = await withTimeout(
           listAllTools(client, this.connectTimeoutMs),
           this.connectTimeoutMs,
@@ -2478,6 +2712,7 @@ export class UpstreamManager {
     this.callAdmission = new CallAdmissionController(maxConcurrency);
     const connectTimeoutMs = options.connectTimeoutMs ?? DEFAULT_CONNECT_TIMEOUT_MS;
     this.connectTimeoutMs = connectTimeoutMs;
+    this.protocolProbeTimeoutMs = options.protocolProbeTimeoutMs;
     this.reconnectPolicy = this.normalizeReconnectPolicy(options.reconnectPolicy);
     this.sessionCwdIdleTtlMs =
       (options.sessionCwdIdleTtlSeconds ?? DEFAULT_SESSION_CWD_IDLE_TTL_SECONDS) * 1000;
@@ -2561,13 +2796,27 @@ export class UpstreamManager {
     const connections: UpstreamConnection[] = [];
 
     for (const connectedServer of connected) {
-      const { name, config, allTools, tools, connectDurationMs, resolvedTransport } = connectedServer;
+      const {
+        name,
+        config,
+        allTools,
+        tools,
+        connectDurationMs,
+        resolvedTransport,
+        protocolEra,
+        protocolVersion,
+      } = connectedServer;
       this.installConnectedServer(connectedServer);
       connections.push({ name, config, tools });
 
       const filtered = config.tools ? ` (filtered from ${allTools.length})` : "";
       const transportLabel = isHttpServerConfig(config) ? ` [${resolvedTransport}]` : "";
-      process.stderr.write(`[callmux] Connected to "${name}"${transportLabel}: ${tools.length} tools${filtered} (${connectDurationMs}ms)\n`);
+      const protocolLabel = protocolEra
+        ? ` [${protocolEra}${protocolVersion ? ` ${protocolVersion}` : ""}]`
+        : "";
+      process.stderr.write(
+        `[callmux] Connected to "${name}"${transportLabel}${protocolLabel}: ${tools.length} tools${filtered} (${connectDurationMs}ms)\n`
+      );
     }
 
     for (const failure of this.failedConnections) {
@@ -3473,12 +3722,12 @@ export class UpstreamManager {
         if (selection.scopedLease) acquiredScopedLeases.push(selection.scopedLease);
         const timeoutMs = this.effectiveCallTimeoutMs(prepared.server, context);
         const result = await withTimeout(
-          selection.client.callTool(
+          callClientTool(
+            selection.client,
             {
               name: prepared.actualName,
               arguments: prepared.resolvedArguments,
             },
-            undefined,
             timeoutMs > 0 || context?.signal
               ? {
                   ...(timeoutMs > 0 ? { timeout: timeoutMs } : {}),
@@ -3489,7 +3738,7 @@ export class UpstreamManager {
           timeoutMs,
           `"${prepared.server}" tool "${prepared.actualName}" call`
         );
-        return result as unknown as CallToolResult;
+        return result;
       };
 
       const result = await invoke();
@@ -3582,12 +3831,12 @@ export class UpstreamManager {
                 if (selection.scopedLease) acquiredScopedLeases.push(selection.scopedLease);
                 const timeoutMs = this.effectiveCallTimeoutMs(prepared.server, context);
                 const result = await withTimeout(
-                  selection.client.callTool(
+                  callClientTool(
+                    selection.client,
                     {
                       name: prepared.actualName,
                       arguments: prepared.resolvedArguments,
                     },
-                    undefined,
                     timeoutMs > 0 || context?.signal
                       ? {
                           ...(timeoutMs > 0 ? { timeout: timeoutMs } : {}),
@@ -3598,7 +3847,7 @@ export class UpstreamManager {
                   timeoutMs,
                   `"${prepared.server}" tool "${prepared.actualName}" retry call`
                 );
-                return result as unknown as CallToolResult;
+                return result;
               })();
             } catch (retryError) {
               if (
@@ -3752,6 +4001,8 @@ export class UpstreamManager {
     this.removedTools.clear();
     this.serverInfoMap.clear();
     this.serverConcurrency.clear();
+    this.priorDiscoveries.clear();
+    this.protocolProbeTimeoutMs = undefined;
     this.fileReferenceRoots = [];
     this.failedConnections = [];
     this.closing = false;

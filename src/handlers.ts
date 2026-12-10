@@ -1,5 +1,5 @@
 import { isAbsolute } from "node:path";
-import type { CallToolResult, Tool } from "@modelcontextprotocol/sdk/types.js";
+import type { CallToolResult, Tool } from "./mcp-sdk/types.js";
 import type { PreparedToolCall, UpstreamManager } from "./upstream.js";
 import type { CallCache } from "./cache.js";
 import type { ResponseStore } from "./response-store.js";
@@ -996,10 +996,10 @@ function extractStructuredError(result: CallToolResult): {
   message: string;
   details?: Record<string, unknown>;
 } {
-  const structured = result.structuredContent as
-    | { error?: { code?: unknown; message?: unknown; details?: unknown } }
-    | undefined;
-  const maybe = structured?.error;
+  const structured = isRecord(result.structuredContent)
+    ? result.structuredContent
+    : undefined;
+  const maybe = isRecord(structured?.error) ? structured.error : undefined;
   if (maybe && typeof maybe.message === "string") {
     return {
       code: typeof maybe.code === "string" ? maybe.code : "unknown_error",

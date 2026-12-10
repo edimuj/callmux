@@ -1,4 +1,4 @@
-import type { Tool } from "@modelcontextprotocol/sdk/types.js";
+import type { Tool } from "./mcp-sdk/types.js";
 import type {
   CallmuxConfig,
   SchemaCompressionConfig,

@@ -1,4 +1,4 @@
-import type { CallToolResult } from "@modelcontextprotocol/sdk/types.js";
+import type { CallToolResult } from "./mcp-sdk/types.js";
 import { jsonResult } from "./results.js";
 import { retrievalCall } from "./response-store.js";
 import { metaToolName } from "./meta-tools.js";

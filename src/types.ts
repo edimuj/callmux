@@ -1,4 +1,4 @@
-import type { Tool, CallToolResult } from "@modelcontextprotocol/sdk/types.js";
+import type { Tool, CallToolResult, ProtocolEra } from "./mcp-sdk/types.js";
 import type { OutputFormat } from "./output-format.js";
 
 // ─── Downstream server configuration ───────────────────────────
@@ -601,6 +601,8 @@ export interface UpstreamConnectionFailure {
 
 export interface ServerInfo {
   transport: "stdio" | "streamable-http" | "sse";
+  protocolVersion?: string;
+  protocolEra?: ProtocolEra;
   state: "starting" | "connected" | "degraded" | "failed" | "disconnected" | "reconnecting" | "disabled";
   connectDurationMs: number;
   totalTools: number;

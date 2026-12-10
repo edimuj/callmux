@@ -277,6 +277,16 @@ npx -y callmux --url https://mcp.example.com/mcp --header "Authorization:Bearer 
 
 ---
 
+## MCP Protocol Versions (`/mcp`)
+
+The shared listener negotiates protocol version per request/connection on `/mcp`:
+
+- **`2026-07-28` clients** run statelessly over `POST /mcp` using per-request `_meta` envelopes (`server/discover`, `tools/list`, `tools/call`, and callmux meta-tools) with no `initialize` or `Mcp-Session-Id`. Because modern traffic is stateless, it does not create entries in `/health` or `callmux_status` `activeSessions` (which count stateful `2025-11-25` sessions only). Per-request `x-callmux-cwd`, `_meta.callmux.cwd`, `forwardHeaders`, auth/RBAC, and body-size limits apply to each request directly.
+- **`2025-11-25` clients** continue using stateful `initialize` + `Mcp-Session-Id` sessions on `/mcp` (and legacy `/sse` + `/messages`), including `notifications/tools/list_changed`.
+- **Current thin-slice limits (tools only):** `2026-07-28` support covers tools (`tools/list`, `tools/call`, meta-tools), `server/discover`, and compliant default cache hints (`ttlMs: 0`, `cacheScope: "private"`). `subscriptions/listen`, non-tool primitives (resources, prompts, sampling, logging), `input_required`, and `x-mcp-header` are not yet supported on `2026-07-28`. `callmux bridge` and one-shot CLI commands continue using `2025-11-25`.
+
+---
+
 ## See Also
 
 - [Enterprise Deployment](enterprise.md) - auth, RBAC, rate limiting for shared listeners

@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import type { CallToolResult, Tool } from "@modelcontextprotocol/sdk/types.js";
+import type { CallToolResult, Tool } from "./mcp-sdk/types.js";
 import { errorResult, jsonResult } from "./results.js";
 import type {
   CallmuxConfig,
