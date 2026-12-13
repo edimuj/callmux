@@ -52,14 +52,11 @@ import {
   resolveResponseShieldLimits,
   resolveResponseShieldOptions,
   shieldToolResult,
-  toolForResponseShield,
   type ResponseShieldTarget,
 } from "./response-store.js";
 import { textFirstResultForNonJson } from "./results.js";
-import {
-  compressToolForExposure,
-  schemaCompressionDiagnostics,
-} from "./schema-compression.js";
+import { exposedTools } from "./tool-exposure.js";
+import { schemaCompressionDiagnostics } from "./schema-compression.js";
 import { VERSION } from "./version.js";
 
 export class CallmuxProxy {
@@ -265,35 +262,7 @@ export class CallmuxProxy {
   getToolPrefix(): string { return this.toolPrefix; }
 
   private currentTools(): Tool[] {
-    const exposeMetaTools = this.config.exposeMetaTools ?? true;
-    const metaTools = exposeMetaTools
-      ? this.metaTools.map((tool) =>
-          compressToolForExposure(tool, this.config.schemaCompression)
-        )
-      : [];
-    if (this.config.metaOnly) return metaTools;
-    const proxiedTools: Tool[] = [];
-    for (const { qualifiedName, server, tool } of this.upstream.getTools()) {
-      if (parseMetaToolOperation(qualifiedName, this.toolPrefix) !== undefined) {
-        process.stderr.write(
-          `[callmux] Skipping downstream tool "${qualifiedName}" from server "${server}": collides with meta-tool under toolPrefix "${this.toolPrefix}"\n`
-        );
-        continue;
-      }
-      const serverCfg = this.config.servers[server];
-      const eager = serverCfg?.alwaysLoad;
-      const base = eager?.includes(tool.name)
-        ? { ...tool, name: qualifiedName, _meta: { ...tool._meta, "anthropic/alwaysLoad": true } }
-        : { ...tool, name: qualifiedName };
-      proxiedTools.push(
-        compressToolForExposure(
-          toolForResponseShield(base, this.config, { tool: tool.name, server }),
-          this.config.schemaCompression,
-          serverCfg?.schemaCompression
-        )
-      );
-    }
-    return [...proxiedTools, ...metaTools];
+    return exposedTools(this.config, this.upstream, this.metaTools, this.toolPrefix);
   }
 
   private schemaCompressionDiagnostics() {

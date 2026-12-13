@@ -75,7 +75,6 @@ import {
   resolveResponseShieldLimits,
   resolveResponseShieldOptions,
   shieldToolResult,
-  toolForResponseShield,
   type ResponseShieldTarget,
 } from "./response-store.js";
 import {
@@ -110,10 +109,8 @@ import {
   type NormalizedManagementConfig,
 } from "./management.js";
 import type { ServerConfig } from "./types.js";
-import {
-  compressToolForExposure,
-  schemaCompressionDiagnostics,
-} from "./schema-compression.js";
+import { exposedTools } from "./tool-exposure.js";
+import { schemaCompressionDiagnostics } from "./schema-compression.js";
 
 const DEFAULT_REQUEST_BODY_MAX_BYTES = 1024 * 1024; // 1 MiB
 const DEFAULT_LISTENER_CLOSE_TIMEOUT_MS = 1_000;
@@ -2432,35 +2429,7 @@ export class CallmuxListener {
   }
 
   private currentTools(): Tool[] {
-    const exposeMetaTools = this.options.config.exposeMetaTools ?? true;
-    const metaTools = exposeMetaTools
-      ? this.metaTools.map((tool) =>
-          compressToolForExposure(tool, this.options.config.schemaCompression)
-        )
-      : [];
-    if (this.options.config.metaOnly) return metaTools;
-    const proxiedTools: Tool[] = [];
-    for (const { qualifiedName, server, tool } of this.options.upstream.getTools()) {
-      if (parseMetaToolOperation(qualifiedName, this.toolPrefix) !== undefined) {
-        process.stderr.write(
-          `[callmux] Skipping downstream tool "${qualifiedName}" from server "${server}": collides with meta-tool under toolPrefix "${this.toolPrefix}"\n`
-        );
-        continue;
-      }
-      const serverCfg = this.options.config.servers[server];
-      const eager = serverCfg?.alwaysLoad;
-      const base = eager?.includes(tool.name)
-        ? { ...tool, name: qualifiedName, _meta: { ...tool._meta, "anthropic/alwaysLoad": true } }
-        : { ...tool, name: qualifiedName };
-      proxiedTools.push(
-        compressToolForExposure(
-          toolForResponseShield(base, this.options.config, { tool: tool.name, server }),
-          this.options.config.schemaCompression,
-          serverCfg?.schemaCompression
-        )
-      );
-    }
-    return [...proxiedTools, ...metaTools];
+    return exposedTools(this.options.config, this.options.upstream, this.metaTools, this.toolPrefix);
   }
 
   private schemaCompressionDiagnostics() {
