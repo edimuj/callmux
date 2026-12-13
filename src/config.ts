@@ -1410,6 +1410,7 @@ async function parseConfigDocument(
 }> {
   const configBaseDir = sourcePath ? dirname(resolve(sourcePath)) : undefined;
   const parseSharedFields = async () => {
+    const directTools = parseBooleanOption(parsed.directTools, "directTools");
     const metaOnly = parseBooleanOption(parsed.metaOnly, "metaOnly");
     const exposeMetaTools = parseBooleanOption(
       parsed.exposeMetaTools,
@@ -1419,6 +1420,9 @@ async function parseConfigDocument(
       parsed.toolPrefix === undefined
         ? undefined
         : validateToolPrefix(parsed.toolPrefix, "toolPrefix");
+    if (directTools && metaOnly) {
+      throw new Error("directTools and metaOnly are mutually exclusive");
+    }
     if (metaOnly === true && exposeMetaTools === false) {
       throw new Error(
         "metaOnly and exposeMetaTools:false are mutually exclusive - that would expose no tools"
@@ -1579,6 +1583,7 @@ async function parseConfigDocument(
             ),
           }
         : {}),
+      ...(directTools !== undefined ? { directTools } : {}),
       ...(parsed.metaOnly !== undefined
         ? { metaOnly }
         : {}),

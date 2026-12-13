@@ -64,6 +64,7 @@ callmux also accepts MCP-compatible format (`{ "mcpServers": { ... } }`) so you 
 | `maxCacheEntries` | integer | `1000` | Max cached entries before LRU eviction |
 | `maxCacheEntryBytes` | integer | `8388608` | Max serialized bytes retained for one cached result |
 | `maxCacheBytes` | integer | `134217728` | Max serialized bytes retained across all cached results |
+| `directTools` | boolean | `false` | List only downstream tools as `server__tool` for clients that defer tool loading |
 | `metaOnly` | boolean | `false` | Hide proxied tools, expose only meta-tools ([details](meta-only-mode.md)) |
 | `exposeMetaTools` | boolean | `true` | Expose meta-tools in `tools/list`; set `false` to list only proxied downstream tools |
 | `toolPrefix` | string | `"callmux"` | Prefix for exposed meta-tool names (e.g. `"acme"` exposes `acme_call`, `acme_search_tools`, etc.) |
@@ -76,7 +77,9 @@ Tool-call timeout precedence is: meta-tool `timeoutMs`, then `servers.<name>.cal
 Session-cwd precedence is: explicit meta-tool `cwd`, request `_meta` cwd, existing session cwd/header, then MCP roots when no session cwd exists.
 Call admission is persistent across requests: direct calls, parallel/batch fan-out, and pipeline steps share the same global and per-server limits. Queued calls retain arrival order among calls eligible to run and are cancelled when the caller's MCP request is cancelled.
 
-`metaOnly` and `exposeMetaTools` control opposite halves of the exposed tool list. `metaOnly: true` hides proxied downstream tools and keeps meta-tools. `exposeMetaTools: false` hides meta-tools and keeps proxied downstream tools. Setting both would expose no tools, so config loading rejects that combination.
+`directTools: true` uses each server key and the original tool name joined by `__` for both stdio and HTTP. For example, `github__search` calls `search` on `github` even if that is the only server or its `prefix` is `gh`. This mode overrides `exposeMetaTools` and cannot be combined with `metaOnly: true`. It changes discovery only. Hidden meta-tools remain callable by name, so use authorization rules for access control.
+
+With `directTools` off, `metaOnly` and `exposeMetaTools` control opposite halves of the exposed tool list. `metaOnly: true` hides proxied downstream tools and keeps meta-tools. `exposeMetaTools: false` hides meta-tools and keeps proxied downstream tools. Setting both would expose no tools, so config loading rejects that combination.
 
 `outputFormat` controls the model-facing text for callmux-owned structured results. JSON mode keeps `structuredContent`; when `"toon"` or `"auto"` actually emits non-JSON TOON text, callmux omits final `structuredContent` so clients do not display the JSON payload instead. Cache keys, stored results, dashboard state, and pipeline `$json` mapping stay JSON-native internally. Use `"toon"` for explicit TOON rendering, or `"auto"` to choose TOON only for larger tabular payloads where it is materially smaller than pretty JSON.
 

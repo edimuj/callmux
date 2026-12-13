@@ -196,6 +196,21 @@ console.log(listener.mcpUrl);
 
 Set `exposeMetaTools: false` when you want the opposite shape: list only proxied downstream tools and hide the `callmux_*` meta-tools.
 
+### Direct tools for code-mode clients
+
+If your client already defers tool loading, set `directTools: true` to list only downstream tools. Callmux uses the server key even for a single server, so adding another server keeps existing names stable.
+
+```json
+{
+  "directTools": true,
+  "servers": {
+    "docs": { "command": "node", "args": ["docs-server.js"] }
+  }
+}
+```
+
+A downstream `search` tool appears in `tools/list` as `docs__search`. Send `tools/call` with `{"name":"docs__search","arguments":{"query":"setup"}}`. The client uses the downstream input schema directly.
+
 ### Schema Compression: Sensible Tool Defaults
 
 Balanced schema compression is enabled by default. It minimizes verbose MCP tool and parameter descriptions before they enter the client context, while preserving names, types, required fields, enums, defaults, and bounds. Configure it globally or per server when a downstream MCP server needs more or less description.

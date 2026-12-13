@@ -703,3 +703,98 @@ test("default configuration keeps callmux_* tool names unchanged", () => {
     assert.ok(defaultTools.some((tool) => tool.name === `callmux_${op}`));
   }
 });
+
+for (const direct of [false, true]) {
+  test(direct
+    ? "directTools lists and calls a single server by its key over stdio"
+    : "default stdio discovery keeps bare single-server names and meta-tools", async (t) => {
+    const dir = await mkdtemp(join(tmpdir(), "callmux-direct-"));
+    t.after(() => rm(dir, { recursive: true, force: true }));
+    const path = join(dir, "config.json");
+    await writeFile(path, JSON.stringify({
+      ...(direct ? { directTools: true } : {}),
+      servers: { docs: { command: "docs", prefix: "d" } },
+    }));
+    const proxy = new CallmuxProxy(await loadConfig(path));
+    const downstream = createInMemoryDownstream("docs", [
+      { name: "search", inputSchema: { type: "object", properties: { query: { type: "string" } }, required: ["query"] } },
+    ], (name, args) => ({ content: [{ type: "text", text: `${name}:${args?.query}` }] }));
+    await downstream.server.connect(downstream.serverTransport);
+    attachInMemoryDownstreams(proxy, { docs: downstream.clientTransport });
+    const [clientTransport, proxyTransport] = InMemoryTransport.createLinkedPair();
+    const client = new Client({ name: "direct-test", version: "1.0" });
+    try {
+      await proxy.start(proxyTransport);
+      await client.connect(clientTransport);
+      const { tools } = await client.listTools();
+      const name = direct ? "docs__search" : "search";
+      const expected = direct ? [name] : [name, ...META_TOOL_OPERATIONS.map(op => `callmux_${op}`)];
+      assert.deepEqual(tools.map(tool => tool.name).sort(), expected.sort());
+      assert.deepEqual(tools.find(tool => tool.name === name)?.inputSchema.required, ["query"]);
+      const result = await client.callTool({ name, arguments: { query: "setup" } });
+      assert.deepEqual(result.content, [{ type: "text", text: "search:setup" }]);
+    } finally {
+      await client.close();
+      await proxy.close();
+      await downstream.server.close();
+    }
+  });
+}
+
+test("directTools routes identical HTTP tool names by server key despite prefix overrides", async (t) => {
+  const config: CallmuxConfig = {
+    directTools: true,
+    servers: {
+      docs: { command: "docs", prefix: "wiki" },
+      wiki: { command: "wiki", prefix: "" },
+    },
+  };
+  const proxy = new CallmuxProxy(config);
+  const transports: Record<string, InMemoryTransport> = {};
+  for (const key of ["docs", "wiki"]) {
+    const downstream = createInMemoryDownstream(key, [
+      { name: "search", inputSchema: { type: "object" } },
+    ], (name) => ({ content: [{ type: "text", text: `${key}:${name}` }] }));
+    t.after(() => downstream.server.close());
+    await downstream.server.connect(downstream.serverTransport);
+    transports[key] = downstream.clientTransport;
+  }
+  attachInMemoryDownstreams(proxy, transports);
+  await proxy.connectUpstreams();
+  const listener = new CallmuxListener({
+    port: 0, host: "127.0.0.1", config,
+    upstream: proxy.getUpstream(),
+    cache: proxy.getCache(),
+    responseStore: proxy.getResponseStore(),
+    allTools: proxy.getTools(),
+    maxConcurrency: proxy.getMaxConcurrency(),
+  });
+  const client = new Client({ name: "direct-test", version: "1.0" });
+  try {
+    await listener.start();
+    const address = listener.address();
+    assert.ok(address && typeof address === "object");
+    await client.connect(new StreamableHTTPClientTransport(new URL(`http://127.0.0.1:${address.port}/mcp`)));
+    const { tools } = await client.listTools();
+    assert.deepEqual(tools.map(tool => tool.name).sort(), ["docs__search", "wiki__search"]);
+    for (const key of ["docs", "wiki"]) {
+      const result = await client.callTool({ name: `${key}__search`, arguments: {} });
+      assert.deepEqual(result.content, [{ type: "text", text: `${key}:search` }]);
+    }
+  } finally {
+    await client.close();
+    await listener.close();
+    await proxy.close();
+  }
+});
+
+test("directTools rejects incompatible meta-only discovery and non-boolean values", async (t) => {
+  const dir = await mkdtemp(join(tmpdir(), "callmux-direct-"));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const path = join(dir, "config.json");
+  const servers = { docs: { command: "docs" } };
+  await writeFile(path, JSON.stringify({ servers, directTools: true, metaOnly: true }));
+  await assert.rejects(loadConfig(path), /directTools and metaOnly/);
+  await writeFile(path, JSON.stringify({ servers, directTools: "true" }));
+  await assert.rejects(loadConfig(path), /directTools must be a boolean/);
+});

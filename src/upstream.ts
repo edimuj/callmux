@@ -136,6 +136,7 @@ interface ConnectedServer {
 }
 
 interface UpstreamConnectOptions {
+  directTools?: boolean;
   maxConcurrency?: number;
   connectTimeoutMs?: number;
   protocolProbeTimeoutMs?: number;
@@ -936,6 +937,7 @@ export class UpstreamManager {
   private connectionGenerations = new Map<string, number>();
   private serverConfigs = new Map<string, ServerConfig>();
   private toolsByServer = new Map<string, Tool[]>();
+  private directTools = false;
   private toolMap = new Map<string, { server: string; tool: Tool }>();
   private unqualifiedToolMap = new Map<string, { server: string; tool: Tool } | null>();
   private exposedToolsByServer = new Map<string, Set<string>>();
@@ -1550,12 +1552,12 @@ export class UpstreamManager {
   private rebuildToolIndexes(): void {
     this.toolMap.clear();
     this.unqualifiedToolMap.clear();
-    const multiServer = this.serverConfigs.size > 1;
+    const useAliases = !this.directTools && this.serverConfigs.size > 1;
 
     // First pass: tally desired (alias-honoring) names so we can detect when a
     // shortened/dropped prefix would make two distinct tools collide.
     const desiredCounts = new Map<string, number>();
-    if (multiServer) {
+    if (useAliases) {
       for (const [server, tools] of this.toolsByServer) {
         for (const tool of tools) {
           const name = this.aliasedName(server, tool.name);
@@ -1568,12 +1570,12 @@ export class UpstreamManager {
     // server-name prefix (always unique) so we never silently shadow a tool.
     for (const [server, tools] of this.toolsByServer) {
       for (const tool of tools) {
-        let qualifiedName = multiServer
-          ? this.aliasedName(server, tool.name)
-          : tool.name;
         const fullName = `${server}__${tool.name}`;
+        let qualifiedName = this.directTools
+          ? fullName
+          : useAliases ? this.aliasedName(server, tool.name) : tool.name;
         if (
-          multiServer &&
+          useAliases &&
           (desiredCounts.get(qualifiedName) ?? 0) > 1 &&
           qualifiedName !== fullName
         ) {
@@ -2708,6 +2710,7 @@ export class UpstreamManager {
     const entries = Object.entries(servers);
     const activeEntries = entries.filter(([, config]) => !config.disabled);
     this.serverConfigs = new Map(entries);
+    this.directTools = options.directTools ?? false;
     const maxConcurrency = options.maxConcurrency ?? 20;
     this.callAdmission = new CallAdmissionController(maxConcurrency);
     const connectTimeoutMs = options.connectTimeoutMs ?? DEFAULT_CONNECT_TIMEOUT_MS;

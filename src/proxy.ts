@@ -55,7 +55,7 @@ import {
   type ResponseShieldTarget,
 } from "./response-store.js";
 import { textFirstResultForNonJson } from "./results.js";
-import { exposedTools } from "./tool-exposure.js";
+import { exposedTools, shouldExposeMetaTools } from "./tool-exposure.js";
 import { schemaCompressionDiagnostics } from "./schema-compression.js";
 import { VERSION } from "./version.js";
 
@@ -83,7 +83,8 @@ export class CallmuxProxy {
     const fingerprint = {
       serverFingerprint,
       metaOnly: config.metaOnly ?? false,
-      exposeMetaTools: config.exposeMetaTools ?? true,
+      exposeMetaTools: shouldExposeMetaTools(config),
+      ...(config.directTools ? { directTools: true } : {}),
       ...(config.toolPrefix && config.toolPrefix !== DEFAULT_TOOL_PREFIX
         ? { toolPrefix: config.toolPrefix }
         : {}),
@@ -116,6 +117,9 @@ export class CallmuxProxy {
   }
 
   constructor(private config: CallmuxConfig) {
+    if (config.directTools && config.metaOnly) {
+      throw new Error("directTools and metaOnly are mutually exclusive");
+    }
     this.toolPrefix = normalizeToolPrefix(config.toolPrefix);
     this.metaTools = buildMetaTools(this.toolPrefix);
     this.upstream = new UpstreamManager(config.callTimeoutMs ?? 180_000);
@@ -185,6 +189,7 @@ export class CallmuxProxy {
     const connections = await this.upstream.connect(
       this.config.servers,
       {
+        directTools: this.config.directTools,
         maxConcurrency: this.maxConcurrency,
         connectTimeoutMs: this.connectTimeoutMs,
         reconnectPolicy: this.config.reconnectPolicy,
@@ -211,7 +216,7 @@ export class CallmuxProxy {
     const totalTools = proxiedTools.length;
     const serverCount = connections.length;
 
-    const exposeMetaTools = this.config.exposeMetaTools ?? true;
+    const exposeMetaTools = shouldExposeMetaTools(this.config);
     if (this.config.metaOnly) {
       this.allTools = exposeMetaTools ? [...this.metaTools] : [];
       process.stderr.write(

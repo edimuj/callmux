@@ -356,6 +356,7 @@ export class CallmuxListener {
 
     this.validateSecurityPosture(config, nextAuthConfig);
 
+    const directToolsChanged = !!config.directTools !== !!this.options.config.directTools;
     this.options = {
       ...this.options,
       config,
@@ -379,7 +380,7 @@ export class CallmuxListener {
     this.maxSessions = config.listenerMaxSessions ?? DEFAULT_LISTENER_MAX_SESSIONS;
     this.startSessionSweeper();
     void this.enforceSessionCapacity();
-    if (toolPrefixChanged) {
+    if (toolPrefixChanged || directToolsChanged) {
       for (const session of this.sessions.values()) {
         void session.server.sendToolListChanged().catch(() => undefined);
       }

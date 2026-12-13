@@ -342,6 +342,8 @@ export interface CallmuxConfig {
   maxCacheEntryBytes?: number;
   /** Maximum serialized bytes retained across all cached results */
   maxCacheBytes?: number;
+  /** List only server__tool names, even with one server or a prefix override. */
+  directTools?: boolean;
   /** Hide proxied tools, expose only meta-tools (callmux_call, parallel, batch, etc.) */
   metaOnly?: boolean;
   /** Expose callmux meta-tools in tools/list (default: true) */

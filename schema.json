@@ -17,6 +17,15 @@
   "allOf": [
     {
       "not": {
+        "required": ["directTools", "metaOnly"],
+        "properties": {
+          "directTools": { "const": true },
+          "metaOnly": { "const": true }
+        }
+      }
+    },
+    {
+      "not": {
         "required": ["metaOnly", "exposeMetaTools"],
         "properties": {
           "metaOnly": { "const": true },
@@ -133,6 +142,11 @@
       "minimum": 1,
       "default": 134217728,
       "description": "Maximum serialized bytes retained across all cached results"
+    },
+    "directTools": {
+      "type": "boolean",
+      "default": false,
+      "description": "List only downstream tools as server__tool, ignoring prefix overrides even for one server. Incompatible with metaOnly."
     },
     "metaOnly": {
       "type": "boolean",

@@ -5,14 +5,17 @@ import { compressToolForExposure } from "./schema-compression.js";
 import type { CallmuxConfig } from "./types.js";
 import type { UpstreamManager } from "./upstream.js";
 
+export function shouldExposeMetaTools(config: CallmuxConfig): boolean {
+  return !config.directTools && (config.exposeMetaTools ?? true);
+}
+
 export function exposedTools(
   config: CallmuxConfig,
   upstream: UpstreamManager,
   definitions: Tool[],
   toolPrefix: string
 ): Tool[] {
-  const exposeMetaTools = config.exposeMetaTools ?? true;
-  const metaTools = exposeMetaTools
+  const metaTools = shouldExposeMetaTools(config)
     ? definitions.map((tool) =>
         compressToolForExposure(tool, config.schemaCompression)
       )

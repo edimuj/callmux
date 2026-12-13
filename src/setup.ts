@@ -693,6 +693,7 @@ export function buildSetupConfig(
     // Meta-only needs the callmux meta-tools to remain visible. Omitting this
     // field restores its default (true) if the previous config hid meta-tools.
     delete config.exposeMetaTools;
+    delete config.directTools;
     if (descriptionMaxLength !== undefined) {
       config.descriptionMaxLength = descriptionMaxLength;
     } else {
