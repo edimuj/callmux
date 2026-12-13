@@ -1,4 +1,5 @@
 import { isAbsolute } from "node:path";
+import { createHash } from "node:crypto";
 import type { CallToolResult, Tool } from "./mcp-sdk/types.js";
 import type { PreparedToolCall, UpstreamManager } from "./upstream.js";
 import type { CallCache } from "./cache.js";
@@ -21,6 +22,7 @@ import {
   type OutputFormat,
 } from "./output-format.js";
 import { DEFAULT_TOOL_PREFIX, metaToolName } from "./meta-tools.js";
+import { stableValue } from "./tool-list.js";
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return value !== null && typeof value === "object" && !Array.isArray(value);
@@ -1960,6 +1962,11 @@ export function handleSearchTools(
         ? { description: truncate(tool.description) }
         : {}),
       ...(tool.inputFields.length > 0 ? { inputFields: tool.inputFields } : {}),
+      ...(tool.inputSchema ? {
+        schemaVersion: createHash("sha256")
+          .update(JSON.stringify(stableValue(tool.inputSchema)))
+          .digest("hex"),
+      } : {}),
       ...(includeSchema && tool.inputSchema ? { inputSchema: tool.inputSchema } : {}),
     })),
   }, { outputFormat });

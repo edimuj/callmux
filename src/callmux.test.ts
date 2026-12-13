@@ -6725,6 +6725,33 @@ test("handleSearchTools supports server filter and description truncation", () =
   assert.equal(content.results[0].description, "Get a specif...");
 });
 
+test("search schema versions ignore object key order but track input schema changes", () => {
+  const tool = mockTool("lookup", "Lookup");
+  tool.inputSchema = {
+    type: "object",
+    properties: { id: { type: "string", description: "Identifier" } },
+    required: ["id"],
+  };
+  const upstream = createMockUpstream([{ server: "items", tool }]);
+  const version = (includeSchema: boolean) => {
+    const result = handleSearchTools(upstream as never, undefined, { query: "lookup", includeSchema });
+    return (result.structuredContent as { results: Array<{ schemaVersion: string }> }).results[0].schemaVersion;
+  };
+  const original = version(false);
+  assert.match(original, /^[a-f0-9]{64}$/);
+  assert.equal(version(true), original);
+  tool.inputSchema = {
+    required: ["id"],
+    properties: { id: { description: "Identifier", type: "string" } },
+    type: "object",
+  };
+  assert.equal(version(false), original);
+  tool.description = "Updated description";
+  assert.equal(version(false), original);
+  tool.inputSchema.properties = { id: { type: "number", description: "Identifier" } };
+  assert.notEqual(version(false), original);
+});
+
 test("handleSearchTools validates limit and unknown server", () => {
   const upstream = createMockUpstream([
     { server: "github", tool: mockTool("get_issue") },
@@ -13936,6 +13963,17 @@ test("proxy mode picks up a schema-only tool change on list_changed", async () =
       return Object.keys(tool?.inputSchema.properties ?? {}).sort();
     };
     assert.deepEqual(await inputProperties(), ["id"]);
+    const searchVersion = async (includeSchema = false) => {
+      const search = await callTool("callmux_search_tools", { query: "mutable_tool", includeSchema });
+      const result = (search.structuredContent as {
+        results: Array<{ tool: string; schemaVersion: string }>;
+      }).results.find((candidate) => candidate.tool === "mutable_tool");
+      assert.ok(result);
+      return result.schemaVersion;
+    };
+    const beforeVersion = await searchVersion();
+    assert.match(beforeVersion, /^[a-f0-9]{64}$/);
+    assert.equal(await searchVersion(true), beforeVersion);
     const generation = proxy.getUpstream().getServerInfo("mutable")?.toolSuiteGeneration;
 
     await callTool("mutate_tools", { action: "change_schema" });
@@ -13947,6 +13985,7 @@ test("proxy mode picks up a schema-only tool change on list_changed", async () =
       results: Array<{ tool: string; inputFields?: string[] }>;
     }).results.find((candidate) => candidate.tool === "mutable_tool");
     assert.ok(result?.inputFields?.includes("label"));
+    assert.notEqual(await searchVersion(), beforeVersion);
 
     const info = proxy.getUpstream().getServerInfo("mutable");
     assert.deepEqual(info?.changedTools, ["mutable_tool"]);

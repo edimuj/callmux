@@ -316,7 +316,7 @@ The same rules apply to flat `callmux_parallel` calls, `callmux_pipeline` steps,
 
 ### Discovering argument schemas
 
-`callmux_search_tools` stays compact by default: tool name, server, description, score, and `inputFields`. Add `includeSchema: true` to get each result's full downstream `inputSchema`, including types, `required`, and enums. This lets an agent connected only over MCP build a valid call without guessing:
+`callmux_search_tools` stays compact by default: tool name, server, description, score, `inputFields`, and `schemaVersion`. The version is a SHA-256 hex digest of the downstream input schema with object keys sorted recursively; array order is preserved. Compare it with a cached signature's version to detect changes after callmux refreshes the downstream tool list. It covers the input schema, not the tool description or output schema. Add `includeSchema: true` to get each result's full downstream `inputSchema`, including types, `required`, and enums. This lets an agent connected only over MCP build a valid call without guessing:
 
 ```json
 // callmux_search_tools
