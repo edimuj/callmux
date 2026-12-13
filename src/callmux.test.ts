@@ -2250,7 +2250,7 @@ test("renderAgentInstructions includes compact safety guidance without local pat
   assert.match(output, /_callmux\.retrieval/);
   assert.match(output, /outputFormat: "toon"/);
   assert.match(output, /meta-only mode/);
-  assert.doesNotMatch(output, /\/home\/edimuj|Tailscale|Exelerus|Stockholm/);
+  assert.doesNotMatch(output, /\/home\/[^/\s]+|\/Users\/[^/\s]+|Tailscale/);
   assert.ok(output.split("\n").length < 40);
 });
 
@@ -3536,7 +3536,7 @@ test("UpstreamManager refuses a requireSessionCwd call when no session cwd resol
   // it must pass through even with requireSessionCwd and no session cwd (#33).
   const allowed = await upstream.callTool(
     "tl_symbols",
-    { files: "src/x.ts", cwd: "/home/edimuj/proj" },
+    { files: "src/x.ts", cwd: "/home/alice/proj" },
     "tokenlean"
   );
   assert.equal(invoked, 1, "explicit-cwd call must reach the downstream client");
@@ -4885,8 +4885,8 @@ test("UpstreamManager unwraps accidental method/params envelopes before forwardi
   const result = await upstream.callTool("gh__add_issue_comment", {
     method: "create",
     params: {
-      owner: "edimuj",
-      repo: "agent-relay",
+      owner: "example-org",
+      repo: "example-repo",
       issue_number: 42,
       body: "done",
     },
@@ -4894,8 +4894,8 @@ test("UpstreamManager unwraps accidental method/params envelopes before forwardi
 
   assert.equal(result.isError, undefined);
   assert.deepEqual(capturedArguments, {
-    owner: "edimuj",
-    repo: "agent-relay",
+    owner: "example-org",
+    repo: "example-repo",
     issue_number: 42,
     body: "done",
   });
@@ -4935,13 +4935,13 @@ test("UpstreamManager keeps params when the downstream schema owns that field", 
 
   const result = await upstream.callTool("remote__rpc", {
     method: "create",
-    params: { owner: "edimuj" },
+    params: { owner: "example-org" },
   });
 
   assert.equal(result.isError, undefined);
   assert.deepEqual(capturedArguments, {
     method: "create",
-    params: { owner: "edimuj" },
+    params: { owner: "example-org" },
   });
 });
 
@@ -4979,15 +4979,15 @@ test("UpstreamManager maps singular issue aliases to an issues array when the sc
   upstream.exposedToolsByServer = new Map([["tokenlean", new Set(["tl_gh_issue_close"])]]);
 
   const result = await upstream.callTool("tokenlean__tl_gh_issue_close", {
-    owner: "edimuj",
-    repo: "agent-relay",
+    owner: "example-org",
+    repo: "example-repo",
     issue: 481,
   });
 
   assert.equal(result.isError, undefined);
   assert.deepEqual(capturedArguments, {
-    owner: "edimuj",
-    repo: "agent-relay",
+    owner: "example-org",
+    repo: "example-repo",
     issues: [481],
   });
 });
@@ -8869,7 +8869,7 @@ test("pipeline $json.field.path extracts nested values", async () => {
   const upstream = {
     async callTool(tool: string, args?: Record<string, unknown>) {
       if (tool === "step1") {
-        return textResult(JSON.stringify({ user: { address: { city: "Stockholm" } } }));
+        return textResult(JSON.stringify({ user: { address: { city: "Springfield" } } }));
       }
       capturedArgs = args ?? {};
       return textResult("done");
@@ -8883,14 +8883,14 @@ test("pipeline $json.field.path extracts nested values", async () => {
     ],
   });
 
-  assert.equal(capturedArgs.city, "Stockholm");
+  assert.equal(capturedArgs.city, "Springfield");
 });
 
 test("pipeline $json.path returns undefined for missing nested fields", async () => {
   let capturedArgs: Record<string, unknown> = {};
   const upstream = {
     async callTool(tool: string, args?: Record<string, unknown>) {
-      if (tool === "step1") return textResult(JSON.stringify({ user: { name: "Edin" } }));
+      if (tool === "step1") return textResult(JSON.stringify({ user: { name: "Alice" } }));
       capturedArgs = args ?? {};
       return textResult("done");
     },
@@ -8959,7 +8959,7 @@ test("pipeline onMappingMissing fail stops before executing step", async () => {
   const upstream = {
     async callTool(tool: string) {
       calledTools.push(tool);
-      if (tool === "step1") return textResult(JSON.stringify({ user: { name: "Edin" } }));
+      if (tool === "step1") return textResult(JSON.stringify({ user: { name: "Alice" } }));
       return textResult("should not run");
     },
   };
@@ -9523,7 +9523,7 @@ test("pipeline failure includes mapped arguments for recovery", async () => {
         return textResult(JSON.stringify({ issue: { number: 42 } }));
       }
       if (tool === "step2") {
-        assert.deepEqual(args, { owner: "edimuj", issue_number: 42 });
+        assert.deepEqual(args, { owner: "example-org", issue_number: 42 });
         return { content: [{ type: "text" as const, text: "missing repo" }], isError: true };
       }
       return textResult("should not reach");
@@ -9535,7 +9535,7 @@ test("pipeline failure includes mapped arguments for recovery", async () => {
       { tool: "step1" },
       {
         tool: "step2",
-        arguments: { owner: "edimuj" },
+        arguments: { owner: "example-org" },
         inputMapping: { issue_number: "$json.issue.number" },
       },
       { tool: "step3" },

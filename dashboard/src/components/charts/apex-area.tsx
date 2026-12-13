@@ -20,9 +20,9 @@ function cssVar(name: string, fallback: string): string {
   return value || fallback
 }
 
-// Thin imperative wrapper around ApexCharts (the lib ships no React 19 binding;
-// agent-relay drives it the same way). Re-renders update the existing chart in
-// place so the live traffic chart animates smoothly instead of remounting.
+// Thin imperative wrapper around ApexCharts (the lib ships no React 19 binding).
+// Re-renders update the existing chart in place so the live traffic chart
+// animates smoothly instead of remounting.
 export function ApexArea({ series, height = 260, yFormatter, ariaLabel }: ApexAreaProps) {
   const elRef = useRef<HTMLDivElement>(null)
   const chartRef = useRef<ApexCharts | null>(null)

@@ -4,7 +4,7 @@ Releases are published by [release.yml](../.github/workflows/release.yml) on Git
 
 ## One-time npm setup
 
-Before the first publish, Edin must register a GitHub Actions trusted publisher in the `callmux` package settings on npmjs.com:
+Before the first publish, the package owner must register a GitHub Actions trusted publisher in the `callmux` package settings on npmjs.com:
 
 - Organization/user: `edimuj`
 - Repository: `callmux`
@@ -77,4 +77,4 @@ gh release edit v0.27.0 --notes-file "$TMPDIR/release-notes.md"
 
 ## Reinstall the host manually
 
-After verifying the release, an operator can reinstall on `macmini2` with `npm install --global callmux@0.27.0`, then restart the relevant service and check `callmux --version`. CI does not connect to or restart hosts.
+After verifying the release, an operator can reinstall on a host that runs an installed instance with `npm install --global callmux@<version>`, then restart the relevant service and check `callmux --version`. CI does not connect to or restart hosts.
