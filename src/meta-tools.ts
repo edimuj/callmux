@@ -58,7 +58,7 @@ export const META_TOOL_OPERATIONS = [
   "status",
 ] as const;
 
-export type MetaToolOperation = (typeof META_TOOL_OPERATIONS)[number];
+export type MetaToolOperation = (typeof META_TOOL_OPERATIONS)[number] | "describe_tool";
 
 const META_TOOL_OPERATION_SET = new Set<string>(META_TOOL_OPERATIONS);
 
@@ -113,11 +113,13 @@ export function metaToolName(
 
 export function parseMetaToolOperation(
   toolName: string,
-  prefix?: string
+  prefix?: string,
+  compact = false
 ): MetaToolOperation | undefined {
   const expectedPrefix = `${prefix ?? DEFAULT_TOOL_PREFIX}_`;
   if (!toolName.startsWith(expectedPrefix)) return undefined;
   const suffix = toolName.slice(expectedPrefix.length);
+  if (compact && suffix === "describe_tool") return suffix;
   return META_TOOL_OPERATION_SET.has(suffix)
     ? (suffix as MetaToolOperation)
     : undefined;
@@ -155,7 +157,7 @@ export function inferToolPrefixFromToolList(
       continue;
     }
     if (
-      names.has(`${candidate}_status`) &&
+      (names.has(`${candidate}_status`) || names.has(`${candidate}_describe_tool`)) &&
       names.has(`${candidate}_search_tools`)
     ) {
       return candidate;
@@ -173,12 +175,13 @@ export interface MetaToolCollision {
 
 export function findMetaToolCollisions(
   tools: ReadonlyArray<{ qualifiedName: string; server: string; tool: Tool }>,
-  prefix?: string
+  prefix?: string,
+  compact = false
 ): MetaToolCollision[] {
   const effective = normalizeToolPrefix(prefix);
   const collisions: MetaToolCollision[] = [];
   for (const entry of tools) {
-    const operation = parseMetaToolOperation(entry.qualifiedName, effective);
+    const operation = parseMetaToolOperation(entry.qualifiedName, effective, compact);
     if (operation) {
       collisions.push({
         server: entry.server,
@@ -208,13 +211,13 @@ export function formatMetaToolCollisionError(
 /**
  * Build meta-tool definitions with the configured prefix (default: "callmux").
  */
-export function buildMetaTools(prefix?: string): Tool[] {
+export function buildMetaTools(prefix?: string, compact = false): Tool[] {
   const effectivePrefix = normalizeToolPrefix(prefix);
   const callTool = metaToolName("call", effectivePrefix);
   const getResultTool = metaToolName("get_result", effectivePrefix);
   const searchToolsTool = metaToolName("search_tools", effectivePrefix);
 
-  return [
+  const tools: Tool[] = [
   {
     name: metaToolName("parallel", effectivePrefix),
     description:
@@ -648,6 +651,25 @@ export function buildMetaTools(prefix?: string): Tool[] {
       additionalProperties: false,
     },
   },
+  ];
+  if (!compact) return tools;
+
+  return [
+    ...tools.filter(({ name }) => name === searchToolsTool || name === callTool),
+    {
+      name: metaToolName("describe_tool", effectivePrefix),
+      description: `Get the full definition and input schema of one tool found by ${searchToolsTool}.`,
+      inputSchema: {
+        type: "object",
+        properties: {
+          tool: { type: "string", description: "Qualified tool name, or original name with server." },
+          server: { type: "string" },
+          outputFormat: OUTPUT_FORMAT_PROPERTY,
+        },
+        required: ["tool"],
+        additionalProperties: false,
+      },
+    },
   ];
 }
 

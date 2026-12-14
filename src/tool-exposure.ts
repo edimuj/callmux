@@ -20,7 +20,7 @@ export function exposedTools(
         compressToolForExposure(tool, config.schemaCompression)
       )
     : [];
-  if (config.metaOnly) return metaTools;
+  if (config.metaOnly || config.compactMetaTools) return metaTools;
   const proxiedTools: Tool[] = [];
   for (const { qualifiedName, server, tool } of upstream.getTools()) {
     if (parseMetaToolOperation(qualifiedName, toolPrefix) !== undefined) {

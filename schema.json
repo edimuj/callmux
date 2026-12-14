@@ -16,6 +16,18 @@
   ],
   "allOf": [
     {
+      "if": {
+        "required": ["compactMetaTools"],
+        "properties": { "compactMetaTools": { "const": true } }
+      },
+      "then": {
+        "properties": {
+          "directTools": { "const": false },
+          "exposeMetaTools": { "const": true }
+        }
+      }
+    },
+    {
       "not": {
         "required": ["directTools", "metaOnly"],
         "properties": {
@@ -157,6 +169,11 @@
       "type": "boolean",
       "default": false,
       "description": "Hide proxied tools, expose only meta-tools (callmux_call, parallel, batch, etc.)"
+    },
+    "compactMetaTools": {
+      "type": "boolean",
+      "default": false,
+      "description": "List only search_tools, describe_tool and call with the configured prefix. Implies metaOnly."
     },
     "exposeMetaTools": {
       "type": "boolean",

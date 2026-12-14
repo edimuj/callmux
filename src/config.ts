@@ -1420,7 +1420,9 @@ async function parseConfigDocument(
       parsed.validateArguments,
       "validateArguments"
     );
-    const metaOnly = parseBooleanOption(parsed.metaOnly, "metaOnly");
+    const compactMetaTools = parseBooleanOption(parsed.compactMetaTools, "compactMetaTools");
+    const configuredMetaOnly = parseBooleanOption(parsed.metaOnly, "metaOnly");
+    const metaOnly = compactMetaTools || configuredMetaOnly;
     const exposeMetaTools = parseBooleanOption(
       parsed.exposeMetaTools,
       "exposeMetaTools"
@@ -1594,9 +1596,8 @@ async function parseConfigDocument(
         : {}),
       ...(validateArguments !== undefined ? { validateArguments } : {}),
       ...(directTools !== undefined ? { directTools } : {}),
-      ...(parsed.metaOnly !== undefined
-        ? { metaOnly }
-        : {}),
+      ...(compactMetaTools !== undefined ? { compactMetaTools } : {}),
+      ...(metaOnly !== undefined ? { metaOnly } : {}),
       ...(parsed.exposeMetaTools !== undefined
         ? { exposeMetaTools }
         : {}),
