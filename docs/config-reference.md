@@ -67,6 +67,7 @@ callmux also accepts MCP-compatible format (`{ "mcpServers": { ... } }`) so you 
 | `validateArguments` | boolean | `true` | Check call arguments against the downstream tool's input schema before forwarding; invalid calls fail with a short error naming the field ([details](#argument-validation)) |
 | `directTools` | boolean | `false` | List only downstream tools as `server__tool` for clients that defer tool loading |
 | `metaOnly` | boolean | `false` | Hide proxied tools, expose only meta-tools ([details](meta-only-mode.md)) |
+| `compactMetaTools` | boolean | `false` | List only prefixed `search_tools`, `describe_tool` and `call`. Implies `metaOnly: true` even if set to false. Incompatible with `directTools: true` or `exposeMetaTools: false`. See [compact discovery](meta-only-mode.md#compact-discovery). |
 | `exposeMetaTools` | boolean | `true` | Expose meta-tools in `tools/list`; set `false` to list only proxied downstream tools |
 | `toolPrefix` | string | `"callmux"` | Prefix for exposed meta-tool names (e.g. `"acme"` exposes `acme_call`, `acme_search_tools`, etc.) |
 | `descriptionMaxLength` | integer | - | Default max chars for tool descriptions in `callmux_status` |
@@ -629,7 +630,7 @@ With `"toolPrefix": "acme"`, callmux exposes `acme_parallel`, `acme_batch`, `acm
 
 **Validation and collision safety:**
 - `toolPrefix` must be 1-48 characters, start with an ASCII letter or digit, contain only ASCII letters, digits, underscores, and hyphens (`[A-Za-z0-9_-]`), and must not end with `_` or contain `__` (so prefixed meta-tools stay within the 64-character MCP tool-name limit and never look like `server__tool` names).
-- On startup (and hot reload), callmux checks all exposed downstream tool names against the 11 prefixed meta-tool names and fails with a clear error if any downstream tool collides. Downstream tools that merely share the prefix (for example `acme_send_message` with `"toolPrefix": "acme"`) do not collide and continue to be routed normally.
+- On startup (and hot reload), callmux checks all exposed downstream tool names against the 11 prefixed meta-tool names (plus `describe_tool` in compact mode) and fails with a clear error if any downstream tool collides. Downstream tools that merely share the prefix (for example `acme_send_message` with `"toolPrefix": "acme"`) do not collide and continue to be routed normally.
 
 **Protocol envelope stability (`_callmux`):**
 - The `_callmux` response envelope key on shielded/truncated responses and the `_callmux.retrieval.viaCallmuxCall` property name stay fixed as stable protocol fields regardless of `toolPrefix`, so SDK wrappers and parsers can always inspect `_callmux.ref` and `_callmux.retrieval` consistently. Only the tool names *inside* `_callmux.retrieval` (`tool`, `viaCallmuxCall.tool`, `viaCallmuxCall.arguments.tool`) and `_callmux.message` follow `toolPrefix`.

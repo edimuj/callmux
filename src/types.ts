@@ -352,6 +352,8 @@ export interface CallmuxConfig {
   directTools?: boolean;
   /** Hide proxied tools, expose only meta-tools (callmux_call, parallel, batch, etc.) */
   metaOnly?: boolean;
+  /** List only search_tools, describe_tool and call (implies metaOnly). */
+  compactMetaTools?: boolean;
   /** Expose callmux meta-tools in tools/list (default: true) */
   exposeMetaTools?: boolean;
   /** Prefix for exposed meta-tool names (default: "callmux") */

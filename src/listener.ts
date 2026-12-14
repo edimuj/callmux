@@ -37,6 +37,7 @@ import {
   isBriefFanOut,
   handlePipeline,
   handleCall,
+  handleDescribeTool,
   handleSearchTools,
   handleGetResult,
   handleDryRun,
@@ -286,7 +287,7 @@ export class CallmuxListener {
   constructor(options: ListenerOptions) {
     this.options = options;
     this.toolPrefix = normalizeToolPrefix(options.config.toolPrefix);
-    this.metaTools = buildMetaTools(this.toolPrefix);
+    this.metaTools = buildMetaTools(this.toolPrefix, this.options.config.compactMetaTools);
     this.responseStore = options.responseStore ?? createResponseStore(options.config);
     this.authConfig = options.config.auth;
     this.globalRequestBodyMaxBytes =
@@ -334,7 +335,7 @@ export class CallmuxListener {
 
   applyRuntimeConfig(config: CallmuxConfig): void {
     const nextToolPrefix = normalizeToolPrefix(config.toolPrefix);
-    const nextMetaTools = buildMetaTools(nextToolPrefix);
+    const nextMetaTools = buildMetaTools(nextToolPrefix, config.compactMetaTools);
     const nextAuthConfig = config.auth;
     const nextGlobalRequestBodyMaxBytes =
       config.requestBodyMaxBytes ?? DEFAULT_REQUEST_BODY_MAX_BYTES;
@@ -357,6 +358,7 @@ export class CallmuxListener {
 
     this.validateSecurityPosture(config, nextAuthConfig);
 
+    const compactChanged = !!config.compactMetaTools !== !!this.options.config.compactMetaTools;
     const directToolsChanged = !!config.directTools !== !!this.options.config.directTools;
     this.options = {
       ...this.options,
@@ -381,7 +383,7 @@ export class CallmuxListener {
     this.maxSessions = config.listenerMaxSessions ?? DEFAULT_LISTENER_MAX_SESSIONS;
     this.startSessionSweeper();
     void this.enforceSessionCapacity();
-    if (toolPrefixChanged || directToolsChanged) {
+    if (toolPrefixChanged || directToolsChanged || compactChanged) {
       for (const session of this.sessions.values()) {
         void session.server.sendToolListChanged().catch(() => undefined);
       }
@@ -641,7 +643,7 @@ export class CallmuxListener {
       this.options.upstream,
       this.options.cache,
       this.options.maxConcurrency,
-      this.options.config.metaOnly ?? false,
+      !!(this.options.config.metaOnly || this.options.config.compactMetaTools),
       this.options.config.descriptionMaxLength,
       this.options.upstream.getInstanceIdentity(),
       { sessions: true, recommendations: false },
@@ -1177,7 +1179,7 @@ export class CallmuxListener {
       this.options.upstream,
       this.options.cache,
       this.options.maxConcurrency,
-      this.options.config.metaOnly ?? false,
+      !!(this.options.config.metaOnly || this.options.config.compactMetaTools),
       this.options.config.descriptionMaxLength,
       this.options.upstream.getInstanceIdentity(),
       { sessions: true, recommendations: false },
@@ -2067,10 +2069,11 @@ export class CallmuxListener {
       );
     };
 
-    const metaOp = parseMetaToolOperation(name, this.toolPrefix);
+    const metaOp = this.metaOperation(name);
     if (
       metaOp === "status" ||
       metaOp === "search_tools" ||
+      metaOp === "describe_tool" ||
       metaOp === "get_result" ||
       metaOp === "cache_clear"
     ) {
@@ -2217,7 +2220,7 @@ export class CallmuxListener {
         toolPrefix: this.toolPrefix,
       });
 
-      const metaOp = parseMetaToolOperation(name, this.toolPrefix);
+      const metaOp = this.metaOperation(name);
       let result: CallToolResult;
       switch (metaOp) {
         case "parallel":
@@ -2295,6 +2298,9 @@ export class CallmuxListener {
             );
           }
           break;
+        case "describe_tool":
+          result = handleDescribeTool(upstream, args, config.outputFormat);
+          break;
         case "search_tools":
           result = handleSearchTools(
             upstream,
@@ -2352,7 +2358,7 @@ export class CallmuxListener {
             upstream,
             cache,
             maxConcurrency,
-            config.metaOnly ?? false,
+            !!(config.metaOnly || config.compactMetaTools),
             config.descriptionMaxLength,
             upstream.getInstanceIdentity(),
             args,
@@ -2431,8 +2437,12 @@ export class CallmuxListener {
     return server;
   }
 
+  private metaOperation(name: string) {
+    return parseMetaToolOperation(name, this.toolPrefix, this.options.config.compactMetaTools);
+  }
+
   private advertisedOutputSchemaFor(name: string): Record<string, unknown> | undefined {
-    if (parseMetaToolOperation(name, this.toolPrefix) !== undefined) {
+    if (this.metaOperation(name) !== undefined) {
       return undefined;
     }
     const schema = this.currentTools().find((tool) => tool.name === name)?.outputSchema;
@@ -2464,7 +2474,7 @@ export class CallmuxListener {
     tool: string,
     args?: Record<string, unknown>
   ): ResponseShieldTarget {
-    if (parseMetaToolOperation(tool, this.toolPrefix) === "call" && args && typeof args.tool === "string") {
+    if (this.metaOperation(tool) === "call" && args && typeof args.tool === "string") {
       const server = typeof args.server === "string" ? args.server : undefined;
       const resolved = upstream.resolveServer(args.tool, server);
       if (resolved && !("error" in resolved)) {
@@ -2573,7 +2583,7 @@ export class CallmuxListener {
       return this.defaultToolCallTimeoutMs();
     };
 
-    const metaOp = parseMetaToolOperation(tool, this.toolPrefix);
+    const metaOp = this.metaOperation(tool);
     if (metaOp === "call") {
       if (!isRecord(args) || isMetaGetResultInvocation(args, this.toolPrefix)) return undefined;
       return downstreamTimeout(args.tool, args.server, args.timeoutMs, args.arguments);
@@ -2628,6 +2638,7 @@ export class CallmuxListener {
     if (
       metaOp === "status" ||
       metaOp === "search_tools" ||
+      metaOp === "describe_tool" ||
       metaOp === "get_result" ||
       metaOp === "cache_clear" ||
       metaOp === "dry_run" ||
@@ -2831,7 +2842,7 @@ export class CallmuxListener {
       callmuxToolCalls: summary.callmuxToolCalls,
       realToolCalls: summary.totalDownstreamToolCalls,
     });
-    const isMeta = parseMetaToolOperation(tool, this.toolPrefix) !== undefined;
+    const isMeta = this.metaOperation(tool) !== undefined;
     const requestedFormat = this.outputFormatFor(args);
     // Only json/toon are concrete; "auto" picks per-payload deep in the
     // handlers and isn't surfaced here. Format applies to meta-tool output.
@@ -3008,7 +3019,7 @@ export class CallmuxListener {
     result?: CallToolResult,
     target?: ResponseShieldTarget
   ): DashboardToolCallSummary {
-    const metaOp = parseMetaToolOperation(name, this.toolPrefix);
+    const metaOp = this.metaOperation(name);
     const isMeta = metaOp !== undefined;
     const countMetaCall = metaOp !== undefined && DOWNSTREAM_CAPABLE_META_OPERATIONS.has(metaOp);
     const downstreamTargets = this.dashboardTargetsForToolCall(name, args, result, target);
@@ -3051,7 +3062,7 @@ export class CallmuxListener {
       return [];
     };
 
-    const metaOp = parseMetaToolOperation(name, this.toolPrefix);
+    const metaOp = this.metaOperation(name);
 
     if (metaOp === "call") {
       if (!isRecord(args)) return [];
@@ -3326,11 +3337,12 @@ export class CallmuxListener {
       return `${resolved.server}__${resolved.actualName}`;
     };
 
-    const metaOp = parseMetaToolOperation(name, this.toolPrefix);
+    const metaOp = this.metaOperation(name);
 
     if (
       metaOp === "status" ||
       metaOp === "search_tools" ||
+      metaOp === "describe_tool" ||
       metaOp === "cache_clear"
     ) {
       return [];
@@ -3654,11 +3666,12 @@ export class CallmuxListener {
       targets.add(resolved.server);
     };
 
-    const metaOp = parseMetaToolOperation(name, this.toolPrefix);
+    const metaOp = this.metaOperation(name);
 
     if (
       metaOp === "status" ||
       metaOp === "search_tools" ||
+      metaOp === "describe_tool" ||
       metaOp === "get_result" ||
       metaOp === "cache_clear"
     ) {

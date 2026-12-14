@@ -1860,6 +1860,29 @@ function scoreToolSearchResult(tool: SearchableTool, query: string): number {
   return score;
 }
 
+export function handleDescribeTool(
+  upstream: UpstreamManager,
+  args: unknown,
+  defaultOutputFormat?: OutputFormat
+): CallToolResult {
+  const parsed = isRecord(args) ? args : {};
+  const outputFormat = resolveOutputFormat(parsed, defaultOutputFormat);
+  if (isToolErrorResult(outputFormat)) return outputFormat;
+  const tool = validateToolName(parsed.tool, "tool");
+  if (typeof tool !== "string") return tool;
+  const server =
+    parsed.server === undefined ? undefined : validateToolName(parsed.server, "server");
+  if (server !== undefined && typeof server !== "string") return server;
+
+  const definition = upstream.getToolDefinition(tool, server);
+  if (!definition) {
+    const resolved = upstream.resolveServer(tool, server);
+    if (resolved && "error" in resolved) return resolved.error;
+    return errorResult("tool_not_found", `tool "${tool}" not found`, { tool });
+  }
+  return jsonResult({ ...definition }, { outputFormat });
+}
+
 export function handleSearchTools(
   upstream: UpstreamManager,
   defaultDescriptionMaxLength: number | undefined,

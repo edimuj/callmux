@@ -31,6 +31,7 @@ import {
   isBriefFanOut,
   handlePipeline,
   handleCall,
+  handleDescribeTool,
   handleSearchTools,
   handleGetResult,
   handleDryRun,
@@ -83,6 +84,7 @@ export class CallmuxProxy {
     const fingerprint = {
       serverFingerprint,
       metaOnly: config.metaOnly ?? false,
+      ...(config.compactMetaTools ? { compactMetaTools: true } : {}),
       exposeMetaTools: shouldExposeMetaTools(config),
       ...(config.directTools ? { directTools: true } : {}),
       ...(config.toolPrefix && config.toolPrefix !== DEFAULT_TOOL_PREFIX
@@ -117,11 +119,11 @@ export class CallmuxProxy {
   }
 
   constructor(private config: CallmuxConfig) {
-    if (config.directTools && config.metaOnly) {
+    if (config.directTools && (config.metaOnly || config.compactMetaTools)) {
       throw new Error("directTools and metaOnly are mutually exclusive");
     }
     this.toolPrefix = normalizeToolPrefix(config.toolPrefix);
-    this.metaTools = buildMetaTools(this.toolPrefix);
+    this.metaTools = buildMetaTools(this.toolPrefix, this.config.compactMetaTools);
     this.upstream = new UpstreamManager(config.callTimeoutMs ?? 180_000, {
       validateArguments: config.validateArguments ?? true,
     });
@@ -178,8 +180,12 @@ export class CallmuxProxy {
     return server;
   }
 
+  private metaOperation(name: string) {
+    return parseMetaToolOperation(name, this.toolPrefix, this.config.compactMetaTools);
+  }
+
   private advertisedOutputSchemaFor(name: string): Record<string, unknown> | undefined {
-    if (parseMetaToolOperation(name, this.toolPrefix) !== undefined) {
+    if (this.metaOperation(name) !== undefined) {
       return undefined;
     }
     const schema = this.currentTools().find((tool) => tool.name === name)?.outputSchema;
@@ -204,7 +210,7 @@ export class CallmuxProxy {
     );
 
     const upstreamTools = this.upstream.getTools();
-    const collisions = findMetaToolCollisions(upstreamTools, this.toolPrefix);
+    const collisions = findMetaToolCollisions(upstreamTools, this.toolPrefix, this.config.compactMetaTools);
     if (collisions.length > 0) {
       await this.upstream.close().catch(() => undefined);
       throw new Error(formatMetaToolCollisionError(collisions, this.toolPrefix));
@@ -219,10 +225,12 @@ export class CallmuxProxy {
     const serverCount = connections.length;
 
     const exposeMetaTools = shouldExposeMetaTools(this.config);
-    if (this.config.metaOnly) {
+    if (this.config.metaOnly || this.config.compactMetaTools) {
       this.allTools = exposeMetaTools ? [...this.metaTools] : [];
+      const routes = this.config.compactMetaTools ? ["call"] as const : ["call", "parallel", "batch"] as const;
+      const via = routes.map((op) => metaToolName(op, this.toolPrefix)).join("/");
       process.stderr.write(
-        `[callmux] Meta-only mode: ${this.metaTools.length} meta-tools (${totalTools} tools available via ${metaToolName("call", this.toolPrefix)}/${metaToolName("parallel", this.toolPrefix)}/${metaToolName("batch", this.toolPrefix)} from ${serverCount} server(s))\n`
+        `[callmux] Meta-only mode: ${this.metaTools.length} meta-tools (${totalTools} tools available via ${via} from ${serverCount} server(s))\n`
       );
     } else if (!exposeMetaTools) {
       this.allTools = [...proxiedTools];
@@ -294,7 +302,7 @@ export class CallmuxProxy {
     context?: ToolCallContext
   ): Promise<CallToolResult> {
     // Meta-tools
-    switch (parseMetaToolOperation(name, this.toolPrefix)) {
+    switch (this.metaOperation(name)) {
       case "parallel":
         return this.shieldFanOut(
           name,
@@ -359,6 +367,12 @@ export class CallmuxProxy {
           this.outputFormatFor(args)
         );
 
+      case "describe_tool":
+        return this.finalizeOutputFormat(
+          handleDescribeTool(this.upstream, args, this.config.outputFormat),
+          this.outputFormatFor(args)
+        );
+
       case "search_tools":
         return this.finalizeOutputFormat(handleSearchTools(
           this.upstream,
@@ -420,7 +434,7 @@ export class CallmuxProxy {
           this.upstream,
           this.cache,
           this.maxConcurrency,
-          this.config.metaOnly ?? false,
+          !!(this.config.metaOnly || this.config.compactMetaTools),
           this.config.descriptionMaxLength,
           this.instanceIdentity,
           args,
@@ -492,7 +506,7 @@ export class CallmuxProxy {
     tool: string,
     args?: Record<string, unknown>
   ): ResponseShieldTarget {
-    if (parseMetaToolOperation(tool, this.toolPrefix) === "call" && args && typeof args.tool === "string") {
+    if (this.metaOperation(tool) === "call" && args && typeof args.tool === "string") {
       const server = typeof args.server === "string" ? args.server : undefined;
       const resolved = this.upstream.resolveServer(args.tool, server);
       if (resolved && !("error" in resolved)) {

@@ -333,12 +333,12 @@ test("compactMetaTools lists only prefixed search, describe and call and routes 
     await proxy.start(proxyTransport);
     await client.connect(clientTransport);
 
-    assert.deepEqual((await client.listTools()).tools.map(t => t.name).sort(),
+    assert.deepEqual((await client.listTools()).tools.map((tool) => tool.name).sort(),
       ["acme_call", "acme_describe_tool", "acme_search_tools"]);
     const found = await client.callTool({ name: "acme_search_tools", arguments: { query: "lookup" } });
     const [{ tool }] = (found.structuredContent as { results: { tool: string }[] }).results;
     assert.equal(tool, "lookup");
-    const described = await client.callTool({ name: "acme_describe_tool", arguments: { tool } });
+    const described = await client.callTool({ name: "acme_describe_tool", arguments: { tool } }) as CallToolResult;
     assert.deepEqual(described.structuredContent?.inputSchema, inputSchema);
     assert.equal(described.structuredContent?.description, "Look up a record");
     const missing = await client.callTool({ name: "acme_describe_tool", arguments: { tool: "look" } });
@@ -612,6 +612,16 @@ test("listener, doctor, bridge timeout derivation, and instructions respect cust
     const doctorReport = await runListenerDoctor({ url: mcpUrl, toolPrefix: "acme" });
     assert.equal(doctorReport.ok, true, doctorReport.issues.join("; "));
     assert.equal((doctorReport.status?.body as { toolPrefix?: string })?.toolPrefix, "acme");
+
+    listener.applyRuntimeConfig({ ...config, compactMetaTools: true });
+    const compact = await client.listTools();
+    assert.deepEqual(compact.tools.map((tool) => tool.name).sort(),
+      ["acme_call", "acme_describe_tool", "acme_search_tools"]);
+    assert.equal(inferToolPrefixFromToolList(compact.tools), "acme");
+    const described = await client.callTool({
+      name: "acme_describe_tool", arguments: { server: "svc", tool: "acme_send" },
+    }) as CallToolResult;
+    assert.equal(described.structuredContent?.description, "Downstream tool sharing prefix");
   } finally {
     await client.close();
     await transport.close().catch(() => undefined);

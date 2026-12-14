@@ -6,7 +6,7 @@
 
 Every tool definition in the system prompt costs tokens on every API turn. With multiple servers, 50-100+ tool definitions can dominate the prompt, and they're re-processed by the model on every single message, even when the agent only uses a few tools.
 
-**Meta-only mode** hides all proxied tools and exposes only the 11 callmux meta-tools. The agent discovers available tools via `callmux_search_tools` or `callmux_status` and invokes them through `callmux_call`, recipes, or the batch/parallel meta-tools.
+**Meta-only mode** hides all proxied tools and exposes the 11 callmux meta-tools by default. The agent discovers available tools via `callmux_search_tools` or `callmux_status` and invokes them through `callmux_call`, recipes, or the batch/parallel meta-tools.
 
 This is the inverse of `exposeMetaTools: false`. Use `metaOnly: true` when you want only `callmux_*` meta-tools listed. Use `exposeMetaTools: false` when you want only proxied downstream tools listed. Config loading rejects `metaOnly: true` together with `exposeMetaTools: false` because that would expose no tools.
 
@@ -18,6 +18,24 @@ This is the inverse of `exposeMetaTools: false`. Use `metaOnly: true` when you w
 | System prompt size | Grows with server count | Fixed at 11 tools |
 
 ---
+
+## Compact discovery
+
+Set `compactMetaTools` to list exactly three tools. This turns on meta-only mode and uses your configured prefix (default `callmux`).
+
+```json
+{
+  "compactMetaTools": true,
+  "toolPrefix": "acme",
+  "servers": { "records": { "command": "node", "args": ["records.js"] } }
+}
+```
+
+1. Call `acme_search_tools` with `{"query":"lookup"}`.
+2. Pass the result’s exact `tool` value to `acme_describe_tool`, for example `{"tool":"lookup"}`. It returns the downstream definition including the full input schema. You can also supply the original name and `server`.
+3. Call `acme_call` with `{"tool":"lookup","arguments":{"id":42}}`.
+
+For a truncated response, pass the supplied `_callmux.retrieval.viaCallmuxCall.arguments` to `acme_call`. Compact discovery changes the listing only. Hidden operations remain callable by name. Use authorization rules to restrict access.
 
 ## Enabling Meta-Only Mode
 
