@@ -79,7 +79,7 @@ In meta-only mode, the agent follows this workflow:
 -> Returns matching callable tool names, servers, descriptions, scores, and input field hints
 ```
 
-Use `server` to narrow results when you already know the target downstream server. Add `"includeSchema": true` to get each result's full `inputSchema` (types, `required`, enums) before you call the tool.
+Use `server` to narrow results when you already know the target downstream server. Each match includes a compact `signature` such as `get_item(id: string, verbose?: boolean)`. The `?` marks optional fields. Replace the signature by adding `"includeSchema": true` to get each result's full `inputSchema` (types, `required`, enums) before you call the tool.
 
 Each result's `schemaVersion` is a SHA-256 hex digest of its input schema, with object keys sorted recursively and array order preserved. Compare this value to the version saved with a cached signature after callmux refreshes the downstream tool list; a different version means the input schema changed. Description and output schema changes do not affect it.
 

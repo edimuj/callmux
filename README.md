@@ -278,7 +278,7 @@ These tools are exposed to your agent alongside (or instead of) the proxied tool
 | `callmux_parallel` | Fire independent calls concurrently, get all results in one turn |
 | `callmux_batch` | Same tool, many items. The bulk operation pattern |
 | `callmux_pipeline` | Chain tools where each step feeds into the next |
-| `callmux_search_tools` | Search downstream tools by task, keyword, server, description, and input fields; `includeSchema: true` returns full input schemas |
+| `callmux_search_tools` | Find tools and their compact signatures. Use `includeSchema: true` for full input schemas |
 | `callmux_get_result` | Page, filter, or project a full stored result when callmux returns a truncated response ref |
 | `callmux_call` | Call a single downstream tool by name, or `callmux_get_result` when the direct pagination tool is deferred |
 | `callmux_dry_run` | Validate and preview calls without executing |
@@ -331,7 +331,11 @@ The same rules apply to flat `callmux_parallel` calls, `callmux_pipeline` steps,
 
 ### Discovering argument schemas
 
-`callmux_search_tools` stays compact by default: tool name, server, description, score, `inputFields`, and `schemaVersion`. The version is a SHA-256 hex digest of the downstream input schema with object keys sorted recursively; array order is preserved. Compare it with a cached signature's version to detect changes after callmux refreshes the downstream tool list. It covers the input schema, not the tool description or output schema. Add `includeSchema: true` to get each result's full downstream `inputSchema`, including types, `required`, and enums. This lets an agent connected only over MCP build a valid call without guessing:
+By default, `callmux_search_tools` returns a `signature` such as `items__get_item(id: string, limit?: integer)`. It uses the callable tool name and lists top-level properties alphabetically. A `?` marks optional inputs, `|` separates declared types, and `unknown` means the property has no explicit type. A signature is a hint. Use the full schema to check nested fields, alternatives, enums, and other constraints.
+
+Both modes keep the tool name, server, description, score, `inputFields` when present, and `schemaVersion`. The version is a SHA-256 hex digest of the downstream input schema with object keys sorted recursively; array order is preserved. Compare it with a cached signature's version to detect changes after callmux refreshes the downstream tool list. It covers the input schema, not the tool description or output schema.
+
+Set `includeSchema: true` to replace `signature` with the full downstream `inputSchema` for each match.
 
 ```json
 // callmux_search_tools

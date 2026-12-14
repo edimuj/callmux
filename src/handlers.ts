@@ -1782,19 +1782,29 @@ function searchTokens(value: string): string[] {
   return normalized ? normalized.split(/\s+/).filter(Boolean) : [];
 }
 
-function extractInputFields(schema: unknown): string[] {
-  if (!isRecord(schema)) return [];
-
-  if (isRecord(schema.properties)) {
-    return Object.keys(schema.properties).sort();
+function searchInputSchema(schema: unknown): Record<string, unknown> {
+  while (isRecord(schema)) {
+    if (isRecord(schema.properties) || !isRecord(schema.inputSchema)) return schema;
+    schema = schema.inputSchema;
   }
+  return {};
+}
 
-  const nested = schema.inputSchema;
-  if (isRecord(nested)) {
-    return extractInputFields(nested);
-  }
-
-  return [];
+function searchSignature(tool: SearchableTool): string {
+  const schema = searchInputSchema(tool.inputSchema);
+  const properties = isRecord(schema.properties) ? schema.properties : {};
+  const required = new Set(Array.isArray(schema.required) ? schema.required : []);
+  const parameters = tool.inputFields.map((field) => {
+    const property = properties[field];
+    const type = isRecord(property) ? property.type : undefined;
+    const hint = typeof type === "string" ? type
+      : Array.isArray(type) && type.length && type.every((item) => typeof item === "string")
+        ? type.join("|")
+        : "unknown";
+    const name = /^[a-zA-Z_$][a-zA-Z0-9_$]*$/.test(field) ? field : JSON.stringify(field);
+    return `${name}${required.has(field) ? "" : "?"}: ${hint}`;
+  });
+  return `${tool.qualifiedName}(${parameters.join(", ")})`;
 }
 
 function getSearchableTools(upstream: UpstreamManager): SearchableTool[] {
@@ -1804,14 +1814,17 @@ function getSearchableTools(upstream: UpstreamManager): SearchableTool[] {
 
   if (typeof withCatalog.getTools === "function") {
     return withCatalog.getTools()
-      .map(({ qualifiedName, server, tool }) => ({
-        qualifiedName,
-        name: tool.name,
-        server,
-        ...(tool.description ? { description: tool.description } : {}),
-        inputFields: extractInputFields(tool.inputSchema),
-        inputSchema: tool.inputSchema,
-      }))
+      .map(({ qualifiedName, server, tool }) => {
+        const { properties } = searchInputSchema(tool.inputSchema);
+        return {
+          qualifiedName,
+          name: tool.name,
+          server,
+          ...(tool.description ? { description: tool.description } : {}),
+          inputFields: isRecord(properties) ? Object.keys(properties).sort() : [],
+          inputSchema: tool.inputSchema,
+        };
+      })
       .sort((a, b) =>
         a.server.localeCompare(b.server) || a.name.localeCompare(b.name)
       );
@@ -1967,6 +1980,7 @@ export function handleSearchTools(
           .update(JSON.stringify(stableValue(tool.inputSchema)))
           .digest("hex"),
       } : {}),
+      ...(!includeSchema ? { signature: searchSignature(tool) } : {}),
       ...(includeSchema && tool.inputSchema ? { inputSchema: tool.inputSchema } : {}),
     })),
   }, { outputFormat });
@@ -2255,7 +2269,7 @@ export function handleStatus(
     recommendations.push({
       when: "Find the right downstream tool by task or keyword",
       use: metaToolName("search_tools", effectiveToolPrefix),
-      note: "Search tool names, descriptions, servers, and input field hints; includeSchema:true returns types, required fields, and enums.",
+      note: "Search tools for compact signatures. Use includeSchema:true for full input schemas.",
     });
     recommendations.push({
       when: "Single downstream call in meta-only mode",

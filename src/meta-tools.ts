@@ -351,8 +351,8 @@ export function buildMetaTools(prefix?: string): Tool[] {
   {
     name: searchToolsTool,
     description:
-      "Find downstream tools by name, server, description or field. Use first when the tool name is unknown. " +
-      "includeSchema:true adds types, required and enums.",
+      "Find downstream tools by name, server, description or field. Returns signatures (? marks optional inputs). " +
+      "Use includeSchema:true for full input schemas.",
     inputSchema: {
       type: "object" as const,
       properties: {

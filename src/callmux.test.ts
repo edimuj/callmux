@@ -6725,6 +6725,30 @@ test("handleSearchTools supports server filter and description truncation", () =
   assert.equal(content.results[0].description, "Get a specif...");
 });
 
+test("search signatures summarize top-level inputs and full mode preserves constraints", () => {
+  const tool = mockTool("lookup");
+  tool.inputSchema = {
+    type: "object",
+    required: ["id"],
+    properties: {
+      mode: { type: "string", enum: ["brief", "extended"] },
+      id: { type: ["string", "integer"] },
+      "extra-info": { anyOf: [{ type: "boolean" }, { type: "object" }] },
+    },
+  };
+  const upstream = createMockUpstream([{ server: "items", tool }]);
+  const search = (includeSchema: boolean) => {
+    const result = handleSearchTools(upstream as never, undefined, { includeSchema });
+    return (result.structuredContent as { results: Record<string, unknown>[] }).results[0];
+  };
+  const compact = search(false);
+  assert.equal(compact.signature, 'lookup("extra-info"?: unknown, id: string|integer, mode?: string)');
+  assert.equal("inputSchema" in compact, false);
+  const detailed = search(true);
+  assert.equal("signature" in detailed, false);
+  assert.deepEqual(detailed.inputSchema, tool.inputSchema);
+});
+
 test("search schema versions ignore object key order but track input schema changes", () => {
   const tool = mockTool("lookup", "Lookup");
   tool.inputSchema = {
@@ -18030,10 +18054,12 @@ test("meta-only agent discovers get_item(id) with required types and keeps routi
     const { tools } = await harness.client.listTools();
     assert.ok(tools.every((tool) => tool.name.startsWith("callmux_")));
 
-    type SearchResult = { tool: string; inputFields?: string[]; inputSchema?: Record<string, unknown> };
+    type SearchResult = { tool: string; signature?: string; inputFields?: string[]; inputSchema?: Record<string, unknown> };
     const compact = await harness.call("callmux_search_tools", { query: "get", limit: 1 });
     const compactHit = (compact.structuredContent as { results: SearchResult[] }).results[0];
     assert.equal(compactHit.tool, "get_item");
+    assert.equal(compactHit.signature, "get_item(id: string)");
+    assert.match(JSON.stringify(compact.content), /get_item\(id: string\)/);
     assert.deepEqual(compactHit.inputFields, ["id"]);
     assert.equal(compactHit.inputSchema, undefined);
 
