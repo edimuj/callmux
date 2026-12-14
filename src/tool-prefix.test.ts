@@ -311,6 +311,48 @@ test("meta-only mode with custom toolPrefix exposes prefixed meta-tools, no call
   }
 });
 
+test("compactMetaTools lists only prefixed search, describe and call and routes the discovered tool", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "callmux-compact-"));
+  const inputSchema = { type: "object" as const, properties: { id: { type: "integer" } }, required: ["id"] };
+  const downstream = createInMemoryDownstream("svc", [
+    { name: "lookup", description: "Look up a record", inputSchema },
+  ], (name, args) => ({ content: [{ type: "text", text: `${name}:${args?.id}` }] }));
+  const client = new Client({ name: "compact-test", version: "1.0" });
+  let proxy: CallmuxProxy | undefined;
+  try {
+    const path = join(dir, "config.json");
+    await writeFile(path, JSON.stringify({
+      compactMetaTools: true,
+      toolPrefix: "acme",
+      servers: { svc: { command: "svc" } },
+    }));
+    proxy = new CallmuxProxy(await loadConfig(path));
+    await downstream.server.connect(downstream.serverTransport);
+    attachInMemoryDownstreams(proxy, { svc: downstream.clientTransport });
+    const [clientTransport, proxyTransport] = InMemoryTransport.createLinkedPair();
+    await proxy.start(proxyTransport);
+    await client.connect(clientTransport);
+
+    assert.deepEqual((await client.listTools()).tools.map(t => t.name).sort(),
+      ["acme_call", "acme_describe_tool", "acme_search_tools"]);
+    const found = await client.callTool({ name: "acme_search_tools", arguments: { query: "lookup" } });
+    const [{ tool }] = (found.structuredContent as { results: { tool: string }[] }).results;
+    assert.equal(tool, "lookup");
+    const described = await client.callTool({ name: "acme_describe_tool", arguments: { tool } });
+    assert.deepEqual(described.structuredContent?.inputSchema, inputSchema);
+    assert.equal(described.structuredContent?.description, "Look up a record");
+    const missing = await client.callTool({ name: "acme_describe_tool", arguments: { tool: "look" } });
+    assert.equal(missing.isError, true);
+    const called = await client.callTool({ name: "acme_call", arguments: { tool, arguments: { id: 42 } } });
+    assert.deepEqual(called.content, [{ type: "text", text: "lookup:42" }]);
+  } finally {
+    await client.close();
+    await proxy?.close();
+    await downstream.server.close();
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
 test("standard mode with custom toolPrefix exposes downstream tools sharing the prefix alongside prefixed meta-tools", async () => {
   const downstream = createInMemoryDownstream(
     "svc",
