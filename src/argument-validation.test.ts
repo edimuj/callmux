@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { validateArguments, formatArgumentProblems } from "./argument-validation.js";
+import { ajvCacheSize, validateArguments, formatArgumentProblems } from "./argument-validation.js";
 import { Client, InMemoryTransport } from "./mcp-sdk/client.js";
 import { Server, setToolsCallHandler, setToolsListHandler } from "./mcp-sdk/server.js";
 import { CallmuxProxy } from "./proxy.js";
@@ -146,4 +146,14 @@ test("callmux_parallel reports invalid items individually without forwarding the
   });
   assert.match(JSON.stringify(result.structuredContent), /\\"name\\" must be string \(got number\)/);
   assert.deepEqual(calls, [{ name: "ok" }]);
+});
+
+test("validating many refreshed schema objects does not grow the Ajv cache", () => {
+  const before = ajvCacheSize();
+  for (let i = 0; i < 50; i++) {
+    const fresh = { type: "object", properties: { n: { type: "string" } }, required: ["n"] };
+    assert.equal(validateArguments(fresh, {}).length, 1);
+    assert.equal(validateArguments(fresh, { n: "x" }).length, 0);
+  }
+  assert.equal(ajvCacheSize(), before);
 });

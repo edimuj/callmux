@@ -18,6 +18,11 @@ const ajv = new Ajv2020({
   allErrors: true,
 });
 
+/** Entries Ajv currently retains; exposed so tests can pin the eviction. */
+export function ajvCacheSize(): number {
+  return (ajv as unknown as { _cache: Map<unknown, unknown> })._cache.size;
+}
+
 const validators = new WeakMap<object, ValidateFunction | null>();
 
 function compile(schema: object): ValidateFunction | null {
@@ -28,6 +33,11 @@ function compile(schema: object): ValidateFunction | null {
     // knows its own; drop it so draft-07 schemas compile too.
     const { $schema: _ignored, $id: _id, ...rest } = schema as Record<string, unknown>;
     validator = ajv.compile(rest);
+    // Ajv keeps every compiled schema in a strong internal cache keyed by the
+    // schema object. The WeakMap below already memoizes per tool schema and
+    // the compiled function stays usable once evicted, so evict it here or a
+    // long-running proxy leaks one entry per tool-list refresh.
+    ajv.removeSchema(rest);
   } catch {
     validator = null;
   }
