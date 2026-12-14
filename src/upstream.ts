@@ -6,6 +6,7 @@ import { isAbsolute, relative, resolve as resolvePath } from "node:path";
 import { parse as parseYaml } from "yaml";
 import {
   Client,
+  ProtocolError,
   SSEClientTransport,
   StdioClientTransport,
   StreamableHTTPClientTransport,
@@ -3746,6 +3747,9 @@ export class UpstreamManager {
     try {
       return await invoke();
     } catch (error) {
+      // A JSON-RPC reply is definitive even if its message looks like a
+      // transport failure. Let the MCP server serialize the original error.
+      if (ProtocolError.isInstance(error)) throw error;
       if (error instanceof ToolCallWaitAbortedError) {
         return errorResult("tool_call_aborted", error.message, {
           tool: toolName,
@@ -3823,6 +3827,7 @@ export class UpstreamManager {
             try {
               return await invoke(true);
             } catch (retryError) {
+              if (ProtocolError.isInstance(retryError)) throw retryError;
               if (
                 retryError instanceof ToolCallWaitAbortedError ||
                 context?.signal?.aborted ||

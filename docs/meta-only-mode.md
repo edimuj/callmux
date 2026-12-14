@@ -144,6 +144,8 @@ Batch, pipeline, and recipe calls work identically to standard mode.
 
 ## Error Handling
 
+`callmux_call` preserves downstream failures just like a direct call. A JSON-RPC error reaches the caller with its original numeric `code`, `message`, and optional `data`. A tool result with `isError: true` stays a result, including its content, structured content, and metadata, even when you request TOON output.
+
 If `server` is wrong, `callmux_call` returns a structured `tool_resolution_failed` error with the instance identity and available server names, so the agent can self-correct without another status call.
 
 ---

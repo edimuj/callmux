@@ -1,5 +1,6 @@
 import {
   Client,
+  ProtocolError,
   StreamableHTTPClientTransport,
   callClientTool,
   listToolsPage,
@@ -142,6 +143,7 @@ export class CallmuxBridge {
           }
         ), { idempotent: this.toolAllowsReplay(request.params.name) });
       } catch (error) {
+        if (ProtocolError.isInstance(error)) throw error;
         const message = error instanceof Error ? error.message : String(error);
         const reconnectable = isReconnectableBridgeError(error);
         const executionState = error instanceof BridgeOperationFailure
@@ -229,6 +231,7 @@ export class CallmuxBridge {
         try {
           return await operation(await this.ensureUpstream());
         } catch (retryError) {
+          if (ProtocolError.isInstance(retryError)) throw retryError;
           throw new BridgeOperationFailure(
             retryError,
             combineExecutionStates(
@@ -460,6 +463,7 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 }
 
 function isReconnectableBridgeError(error: unknown): boolean {
+  if (ProtocolError.isInstance(error)) return false;
   const message = error instanceof Error ? error.message : String(error);
   return [
     /unknown session/i,

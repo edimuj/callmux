@@ -8,6 +8,7 @@ import { readFile, writeFile, mkdir, rename } from "node:fs/promises";
 import { fileURLToPath } from "node:url";
 import {
   NodeStreamableHTTPServerTransport,
+  ProtocolError,
   SSEServerTransport,
   Server,
   asLegacySseTransport,
@@ -2412,6 +2413,15 @@ export class CallmuxListener {
         result,
         this.advertisedOutputSchemaFor(name)
       );
+      } catch (error) {
+        if (ProtocolError.isInstance(error)) {
+          // Count failed calls without putting downstream error data in telemetry.
+          this.recordToolCallEvent(
+            name, target, errorResult("tool_call_failed", error.message),
+            startedAt, cacheHit, args, this.bareToolCallContext(session, normalized)
+          );
+        }
+        throw error;
       } finally {
         this.completeActiveToolCall(active.id);
         releaseUpstream();
