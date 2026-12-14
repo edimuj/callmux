@@ -19,7 +19,12 @@
       "not": {
         "required": ["directTools", "metaOnly"],
         "properties": {
-          "directTools": { "const": true },
+          "validateArguments": {
+      "type": "boolean",
+      "default": true,
+      "description": "Reject calls whose arguments violate the downstream tool's input schema before forwarding, with a short error naming the field. Servers can override with servers.<name>.validateArguments."
+    },
+    "directTools": { "const": true },
           "metaOnly": { "const": true }
         }
       }
@@ -285,6 +290,10 @@
           "minimum": 1,
           "description": "Timeout in milliseconds for tool calls to this server (omit to use global callTimeoutMs)"
         },
+        "validateArguments": {
+          "type": "boolean",
+          "description": "Validate call arguments against this server's tool input schemas before forwarding (omit to use global validateArguments)"
+        },
         "requestBodyMaxBytes": {
           "type": "integer",
           "minimum": 0,
@@ -358,6 +367,10 @@
           "type": "integer",
           "minimum": 1,
           "description": "Timeout in milliseconds for tool calls to this server (omit to use global callTimeoutMs)"
+        },
+        "validateArguments": {
+          "type": "boolean",
+          "description": "Validate call arguments against this server's tool input schemas before forwarding (omit to use global validateArguments)"
         },
         "requestBodyMaxBytes": {
           "type": "integer",

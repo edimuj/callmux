@@ -122,7 +122,9 @@ export class CallmuxProxy {
     }
     this.toolPrefix = normalizeToolPrefix(config.toolPrefix);
     this.metaTools = buildMetaTools(this.toolPrefix);
-    this.upstream = new UpstreamManager(config.callTimeoutMs ?? 180_000);
+    this.upstream = new UpstreamManager(config.callTimeoutMs ?? 180_000, {
+      validateArguments: config.validateArguments ?? true,
+    });
     this.cache = new CallCache(
       config.cacheTtlSeconds ?? 0,
       config.cachePolicy,

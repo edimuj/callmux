@@ -1301,6 +1301,10 @@ function parseServerConfig(
       )
     : undefined;
   const disabled = parseBooleanOption(value.disabled, `servers.${serverName}.disabled`);
+  const validateArguments = parseBooleanOption(
+    value.validateArguments,
+    `servers.${serverName}.validateArguments`
+  );
 
   const shared = {
     ...(tools ? { tools } : {}),
@@ -1313,6 +1317,7 @@ function parseServerConfig(
     ...(callTimeoutMs !== undefined ? { callTimeoutMs } : {}),
     ...(requestBodyMaxBytes !== undefined ? { requestBodyMaxBytes } : {}),
     ...(schemaCompression ? { schemaCompression } : {}),
+    ...(validateArguments !== undefined ? { validateArguments } : {}),
     ...(disabled !== undefined ? { disabled } : {}),
   };
 
@@ -1411,6 +1416,10 @@ async function parseConfigDocument(
   const configBaseDir = sourcePath ? dirname(resolve(sourcePath)) : undefined;
   const parseSharedFields = async () => {
     const directTools = parseBooleanOption(parsed.directTools, "directTools");
+    const validateArguments = parseBooleanOption(
+      parsed.validateArguments,
+      "validateArguments"
+    );
     const metaOnly = parseBooleanOption(parsed.metaOnly, "metaOnly");
     const exposeMetaTools = parseBooleanOption(
       parsed.exposeMetaTools,
@@ -1583,6 +1592,7 @@ async function parseConfigDocument(
             ),
           }
         : {}),
+      ...(validateArguments !== undefined ? { validateArguments } : {}),
       ...(directTools !== undefined ? { directTools } : {}),
       ...(parsed.metaOnly !== undefined
         ? { metaOnly }

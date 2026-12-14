@@ -6205,7 +6205,7 @@ test("prepareToolCall models the client's structured→string wire coercion unde
     },
   };
 
-  const upstream = new UpstreamManager() as unknown as {
+  const upstream = new UpstreamManager(undefined, { validateArguments: false }) as unknown as {
     toolMap: Map<string, { server: string; tool: { name: string; inputSchema?: unknown } }>;
     toolsByServer: Map<string, Array<{ name: string; inputSchema?: unknown }>>;
     exposedToolsByServer: Map<string, Set<string>>;
@@ -6291,7 +6291,7 @@ test("prepareToolCall parses a JSON-stringified array back onto a structured-onl
     },
   };
 
-  const upstream = new UpstreamManager() as unknown as {
+  const upstream = new UpstreamManager(undefined, { validateArguments: false }) as unknown as {
     toolMap: Map<string, { server: string; tool: { name: string; inputSchema?: unknown } }>;
     toolsByServer: Map<string, Array<{ name: string; inputSchema?: unknown }>>;
     exposedToolsByServer: Map<string, Set<string>>;

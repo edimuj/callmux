@@ -43,6 +43,8 @@ export interface StdioServerConfig {
   callTimeoutMs?: number;
   /** Max inbound request payload bytes for calls targeting this server (0 = unlimited, omit to use global) */
   requestBodyMaxBytes?: number;
+  /** Validate call arguments against this server's tool input schemas before forwarding (omit to use global validateArguments) */
+  validateArguments?: boolean;
   /** Optional per-server response shielding overrides */
   responseShield?: ResponseShieldConfig;
   /** Optional per-server tool schema compression overrides */
@@ -81,6 +83,8 @@ export interface HttpServerConfig {
   callTimeoutMs?: number;
   /** Max inbound request payload bytes for calls targeting this server (0 = unlimited, omit to use global) */
   requestBodyMaxBytes?: number;
+  /** Validate call arguments against this server's tool input schemas before forwarding (omit to use global validateArguments) */
+  validateArguments?: boolean;
   /** Optional per-server response shielding overrides */
   responseShield?: ResponseShieldConfig;
   /** Optional per-server tool schema compression overrides */
@@ -342,6 +346,8 @@ export interface CallmuxConfig {
   maxCacheEntryBytes?: number;
   /** Maximum serialized bytes retained across all cached results */
   maxCacheBytes?: number;
+  /** Reject calls whose arguments violate the downstream tool input schema before forwarding (default: true) */
+  validateArguments?: boolean;
   /** List only server__tool names, even with one server or a prefix override. */
   directTools?: boolean;
   /** Hide proxied tools, expose only meta-tools (callmux_call, parallel, batch, etc.) */

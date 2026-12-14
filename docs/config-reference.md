@@ -64,6 +64,7 @@ callmux also accepts MCP-compatible format (`{ "mcpServers": { ... } }`) so you 
 | `maxCacheEntries` | integer | `1000` | Max cached entries before LRU eviction |
 | `maxCacheEntryBytes` | integer | `8388608` | Max serialized bytes retained for one cached result |
 | `maxCacheBytes` | integer | `134217728` | Max serialized bytes retained across all cached results |
+| `validateArguments` | boolean | `true` | Check call arguments against the downstream tool's input schema before forwarding; invalid calls fail with a short error naming the field ([details](#argument-validation)) |
 | `directTools` | boolean | `false` | List only downstream tools as `server__tool` for clients that defer tool loading |
 | `metaOnly` | boolean | `false` | Hide proxied tools, expose only meta-tools ([details](meta-only-mode.md)) |
 | `exposeMetaTools` | boolean | `true` | Expose meta-tools in `tools/list`; set `false` to list only proxied downstream tools |
@@ -80,6 +81,25 @@ Call admission is persistent across requests: direct calls, parallel/batch fan-o
 `directTools: true` uses each server key and the original tool name joined by `__` for both stdio and HTTP. For example, `github__search` calls `search` on `github` even if that is the only server or its `prefix` is `gh`. This mode overrides `exposeMetaTools` and cannot be combined with `metaOnly: true`. It changes discovery only. Hidden meta-tools remain callable by name, so use authorization rules for access control.
 
 With `directTools` off, `metaOnly` and `exposeMetaTools` control opposite halves of the exposed tool list. `metaOnly: true` hides proxied downstream tools and keeps meta-tools. `exposeMetaTools: false` hides meta-tools and keeps proxied downstream tools. Setting both would expose no tools, so config loading rejects that combination.
+
+### Argument validation
+
+By default callmux checks each call's arguments against the downstream tool's `inputSchema` before forwarding. A bad call costs one short error instead of the downstream server's schema dump, and the downstream server is never contacted:
+
+```json
+{
+  "error": {
+    "code": "invalid_arguments",
+    "message": "invalid arguments for \"save\": \"name\" is required; \"count\" must be integer (got string)",
+    "details": { "tool": "save", "server": "records", "fields": ["name", "count"], "retryable": false, "executionState": "not_started" }
+  }
+}
+```
+
+- The message names fields (dotted paths such as `filters.0.name`) and types, never argument values. It lists at most three problems and then `+N more`.
+- Validation runs after callmux's own argument preparation (`$file` resolution and the string-to-number/boolean coercion described above), so arguments callmux would repair are not rejected. It applies to direct calls, `callmux_call`, `callmux_parallel`, `callmux_batch`, pipeline steps, and `callmux_dry_run`.
+- Schemas callmux cannot compile are skipped: validation never blocks a call because of a schema problem, and `format` keywords are not enforced.
+- Set `"validateArguments": false` to disable it globally, or `servers.<name>.validateArguments` to override one server in either direction. Disable it for a server whose declared schema is stricter than what it actually accepts.
 
 `outputFormat` controls the model-facing text for callmux-owned structured results. JSON mode keeps `structuredContent`; when `"toon"` or `"auto"` actually emits non-JSON TOON text, callmux omits final `structuredContent` so clients do not display the JSON payload instead. Cache keys, stored results, dashboard state, and pipeline `$json` mapping stay JSON-native internally. Use `"toon"` for explicit TOON rendering, or `"auto"` to choose TOON only for larger tabular payloads where it is materially smaller than pretty JSON.
 
@@ -104,6 +124,7 @@ Local process servers use `command` to launch:
 | `maxConcurrency` | integer | - | Max concurrent calls to this server |
 | `maxScopedClients` | integer | - | Max cached or connecting cwd/header-scoped clients for this server (omit = global per-server default) |
 | `callTimeoutMs` | integer | - | Timeout for tool calls to this server (omit = global) |
+| `validateArguments` | boolean | - | Override global `validateArguments` for this server (omit = global) |
 | `requestBodyMaxBytes` | integer | - | Inbound payload cap for calls targeting this server (`0` = unlimited, omit = global) |
 | `cachePolicy` | object | - | Per-server cache allow/deny rules |
 | `responseShield` | object | - | Per-server response shielding overrides |
@@ -146,6 +167,7 @@ Remote servers use `url` instead of `command`:
 | `maxConcurrency` | integer | - | Max concurrent calls to this server |
 | `maxScopedClients` | integer | - | Max cached or connecting cwd/header-scoped clients for this server (omit = global per-server default) |
 | `callTimeoutMs` | integer | - | Timeout for tool calls to this server (omit = global) |
+| `validateArguments` | boolean | - | Override global `validateArguments` for this server (omit = global) |
 | `requestBodyMaxBytes` | integer | - | Inbound payload cap for calls targeting this server (`0` = unlimited, omit = global) |
 | `cachePolicy` | object | - | Per-server cache allow/deny rules |
 | `responseShield` | object | - | Per-server response shielding overrides |

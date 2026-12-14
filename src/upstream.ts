@@ -27,6 +27,7 @@ import { VERSION } from "./version.js";
 import { errorResult } from "./results.js";
 import { fetchWithoutUndiciTimeout } from "./http-fetch.js";
 import { diffToolLists, type ToolListDiff } from "./tool-list.js";
+import { formatArgumentProblems, validateArguments } from "./argument-validation.js";
 import { listAllTools } from "./tool-discovery.js";
 import { isHttpServerConfig, isStdioServerConfig } from "./types.js";
 import type {
@@ -972,8 +973,17 @@ export class UpstreamManager {
   private lifecycleGeneration = 0;
   private callAdmission: CallAdmissionController;
 
-  constructor(private callTimeoutMs = DEFAULT_CALL_TIMEOUT_MS) {
+  constructor(
+    private callTimeoutMs = DEFAULT_CALL_TIMEOUT_MS,
+    private readonly options: { validateArguments?: boolean } = {}
+  ) {
     this.callAdmission = new CallAdmissionController(20);
+  }
+
+  private shouldValidateArguments(server: string): boolean {
+    return this.serverConfigs.get(server)?.validateArguments
+      ?? this.options.validateArguments
+      ?? true;
   }
 
   private effectiveCallTimeoutMs(server: string, context?: ToolCallContext): number {
@@ -3466,6 +3476,25 @@ export class UpstreamManager {
       const coercedArguments = normalizedArguments && tool?.inputSchema
         ? coerceValueForSchema(normalizedArguments, tool.inputSchema) as Record<string, unknown>
         : normalizedArguments;
+      const invalid = tool?.inputSchema && this.shouldValidateArguments(resolved.server)
+        ? validateArguments(tool.inputSchema, coercedArguments)
+        : [];
+      if (invalid.length > 0) {
+        return {
+          error: errorResult(
+            "invalid_arguments",
+            formatArgumentProblems(toolName, invalid),
+            {
+              tool: toolName,
+              server: resolved.server,
+              fields: invalid.map((problem) => problem.field).filter(Boolean),
+              retryable: false,
+              safeToRetry: true,
+              executionState: "not_started",
+            }
+          ),
+        };
+      }
       return {
         toolName,
         server: resolved.server,
