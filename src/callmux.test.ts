@@ -18350,6 +18350,76 @@ test("brief without a result store or with an unknown detail is refused before a
 });
 
 for (const transport of ["proxy", "listener"] as const) {
+  test(`directTools retrieves shielded results through unlisted meta-tools over ${transport}`, async () => {
+    const items = Array.from({ length: 120 }, (_, index) => ({
+      id: index + 1,
+      body: "x".repeat(200),
+    }));
+    const downstream = new Server({ name: "items", version: "1.0" }, { capabilities: { tools: {} } });
+    downstream.setRequestHandler(ListToolsRequestSchema, async () => ({
+      tools: [{ name: "large_list", inputSchema: { type: "object" } }],
+    }));
+    downstream.setRequestHandler(CallToolRequestSchema, async () => textResult(JSON.stringify(items)));
+    const [upstreamTransport, downstreamTransport] = InMemoryTransport.createLinkedPair();
+    await downstream.connect(downstreamTransport);
+
+    const prefix = transport === "proxy" ? "callmux" : "acme";
+    const config: CallmuxConfig = {
+      directTools: true,
+      toolPrefix: prefix,
+      servers: { items: { command: "items" } },
+    };
+    const proxy = new CallmuxProxy(config);
+    (proxy.getUpstream() as unknown as { createStdioTransport: () => Promise<InMemoryTransport> }).createStdioTransport =
+      async () => upstreamTransport;
+    const client = new Client({ name: "direct-shield-test", version: "1.0" }, { capabilities: {} });
+    let listener: CallmuxListener | undefined;
+    try {
+      if (transport === "proxy") {
+        const [clientTransport, proxyTransport] = InMemoryTransport.createLinkedPair();
+        await proxy.start(proxyTransport);
+        await client.connect(clientTransport);
+      } else {
+        await proxy.connectUpstreams();
+        listener = new CallmuxListener({
+          port: 0, host: "127.0.0.1", config,
+          upstream: proxy.getUpstream(), cache: proxy.getCache(),
+          allTools: proxy.getTools(), maxConcurrency: proxy.getMaxConcurrency(),
+        });
+        await listener.start();
+        await client.connect(new StreamableHTTPClientTransport(new URL(`http://127.0.0.1:${listenerPort(listener)}/mcp`)));
+      }
+
+      const { tools } = await client.listTools();
+      assert.deepEqual(tools.map((tool) => tool.name), ["items__large_list"]);
+      const result = await client.callTool({ name: "items__large_list", arguments: {} }) as CallToolResult;
+      const { _callmux } = result.structuredContent as {
+        _callmux: { truncated: boolean; retrieval: {
+          tool: string; arguments: Record<string, unknown>;
+          viaCallmuxCall: { tool: string; arguments: Record<string, unknown> };
+        } };
+      };
+      assert.equal(_callmux.truncated, true);
+      assert.equal(_callmux.retrieval.tool, `${prefix}_get_result`);
+      assert.equal(_callmux.retrieval.viaCallmuxCall.tool, `${prefix}_call`);
+      for (const route of [_callmux.retrieval, _callmux.retrieval.viaCallmuxCall]) {
+        assert.ok(!tools.some((tool) => tool.name === route.tool));
+        const page = await client.callTool({ name: route.tool, arguments: route.arguments }) as CallToolResult;
+        assert.notEqual(page.isError, true);
+        const content = page.structuredContent as { total: number; data: typeof items };
+        assert.equal(content.total, items.length);
+        assert.deepEqual(content.data, items.slice(0, 50));
+      }
+    } finally {
+      await client.close();
+      await listener?.close();
+      await proxy.close();
+      await downstream.close();
+    }
+  });
+}
+
+for (const transport of ["proxy", "listener"] as const) {
   const policies: Array<{
     name: string;
     global?: CallmuxConfig["responseShield"];
