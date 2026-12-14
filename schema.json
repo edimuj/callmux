@@ -19,12 +19,7 @@
       "not": {
         "required": ["directTools", "metaOnly"],
         "properties": {
-          "validateArguments": {
-      "type": "boolean",
-      "default": true,
-      "description": "Reject calls whose arguments violate the downstream tool's input schema before forwarding, with a short error naming the field. Servers can override with servers.<name>.validateArguments."
-    },
-    "directTools": { "const": true },
+          "directTools": { "const": true },
           "metaOnly": { "const": true }
         }
       }
@@ -147,6 +142,11 @@
       "minimum": 1,
       "default": 134217728,
       "description": "Maximum serialized bytes retained across all cached results"
+    },
+    "validateArguments": {
+      "type": "boolean",
+      "default": true,
+      "description": "Reject calls whose arguments violate the downstream tool's input schema before forwarding, with a short error naming the field. Servers can override with servers.<name>.validateArguments."
     },
     "directTools": {
       "type": "boolean",
