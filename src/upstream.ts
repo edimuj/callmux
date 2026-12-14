@@ -3710,42 +3710,41 @@ export class UpstreamManager {
       });
     }
 
-    try {
-      const invoke = async (forceReconnect = false): Promise<CallToolResult> => {
-        const selection = await this.clientForCall(
-          prepared.server,
-          prepared.actualName,
-          forceReconnect ? { ...context, forceReconnect: true } : context
-        );
-        if (selection && "error" in selection) return selection.error;
-        if (!selection) {
-          return this.toolNotFound(toolName);
-        }
-        callClient = selection.client;
-        if (selection.scopedLease) acquiredScopedLeases.push(selection.scopedLease);
-        const timeoutMs = this.effectiveCallTimeoutMs(prepared.server, context);
-        const result = await withTimeout(
-          callClientTool(
-            selection.client,
-            {
-              name: prepared.actualName,
-              arguments: prepared.resolvedArguments,
-            },
-            timeoutMs > 0 || context?.signal
-              ? {
-                  ...(timeoutMs > 0 ? { timeout: timeoutMs } : {}),
-                  ...(context?.signal ? { signal: context.signal } : {}),
-                }
-              : undefined
-          ),
-          timeoutMs,
-          `"${prepared.server}" tool "${prepared.actualName}" call`
-        );
-        return result;
-      };
-
-      const result = await invoke();
+    const invoke = async (forceReconnect = false): Promise<CallToolResult> => {
+      const selection = await this.clientForCall(
+        prepared.server,
+        prepared.actualName,
+        forceReconnect ? { ...context, forceReconnect: true } : context
+      );
+      if (selection && "error" in selection) return selection.error;
+      if (!selection) {
+        return this.toolNotFound(toolName);
+      }
+      callClient = selection.client;
+      if (selection.scopedLease) acquiredScopedLeases.push(selection.scopedLease);
+      const timeoutMs = this.effectiveCallTimeoutMs(prepared.server, context);
+      const result = await withTimeout(
+        callClientTool(
+          selection.client,
+          {
+            name: prepared.actualName,
+            arguments: prepared.resolvedArguments,
+          },
+          timeoutMs > 0 || context?.signal
+            ? {
+                ...(timeoutMs > 0 ? { timeout: timeoutMs } : {}),
+                ...(context?.signal ? { signal: context.signal } : {}),
+              }
+            : undefined
+        ),
+        timeoutMs,
+        `"${prepared.server}" tool "${prepared.actualName}" ${forceReconnect ? "retry call" : "call"}`
+      );
       return result;
+    };
+
+    try {
+      return await invoke();
     } catch (error) {
       if (error instanceof ToolCallWaitAbortedError) {
         return errorResult("tool_call_aborted", error.message, {
@@ -3822,36 +3821,7 @@ export class UpstreamManager {
           if (reconnected) {
             retryAttempted = true;
             try {
-              return await (async () => {
-                const selection = await this.clientForCall(
-                  prepared.server,
-                  prepared.actualName,
-                  { ...context, forceReconnect: true }
-                );
-                if (selection && "error" in selection) return selection.error;
-                if (!selection) return this.toolNotFound(toolName);
-                callClient = selection.client;
-                if (selection.scopedLease) acquiredScopedLeases.push(selection.scopedLease);
-                const timeoutMs = this.effectiveCallTimeoutMs(prepared.server, context);
-                const result = await withTimeout(
-                  callClientTool(
-                    selection.client,
-                    {
-                      name: prepared.actualName,
-                      arguments: prepared.resolvedArguments,
-                    },
-                    timeoutMs > 0 || context?.signal
-                      ? {
-                          ...(timeoutMs > 0 ? { timeout: timeoutMs } : {}),
-                          ...(context?.signal ? { signal: context.signal } : {}),
-                        }
-                      : undefined
-                  ),
-                  timeoutMs,
-                  `"${prepared.server}" tool "${prepared.actualName}" retry call`
-                );
-                return result;
-              })();
+              return await invoke(true);
             } catch (retryError) {
               if (
                 retryError instanceof ToolCallWaitAbortedError ||
